@@ -256,6 +256,24 @@ const PRUEBAS = {
     check('la lista de usuarios se conserva', ((STORE['config/perfiles'] || {}).usuarios || []).includes('c@test.com'), STORE['config/perfiles']);
     await pa.cerrar(); await pb.cerrar();
   },
+  async 'Cerrar sesión o la página libera los equipos para el otro'(b){
+    semilla('2026-12-07', false);
+    let p1 = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    let p2 = await abrir(b, '2026-12-09T10:00', 'c@test.com');
+    check('el segundo empieza en solo lectura', !(await puede(p2, 'CASTILLA')));
+    await p1.evaluate(() => fbLogout()); await p1.waitForTimeout(800);
+    await p2.waitForTimeout(800);
+    check('tras ⏻ el otro puede editar al momento', await puede(p2, 'CASTILLA'));
+    await p1.cerrar(); await p2.cerrar();
+    // Página cerrada de golpe (sin poder liberar): libre en cuanto caduca
+    p1 = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    p2 = await abrir(b, '2026-12-09T10:00', 'c@test.com');
+    await p1.evaluate(() => { window.fbSoltarEquipos = async () => ({ ok:true }); }); // simula que no le da tiempo
+    await p1.cerrar();
+    await p2.evaluate(() => { window.__off += 80000; document.dispatchEvent(new Event('visibilitychange')); }); await p2.waitForTimeout(800);
+    check('página cerrada: libre en ~1 min', await puede(p2, 'CASTILLA'));
+    await p2.cerrar();
+  },
   async 'Inactividad: 10 min sin tocar nada cierra sesión y libera'(b){
     semilla('2026-12-07', true);
     const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
