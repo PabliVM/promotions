@@ -268,6 +268,91 @@ try {
       return { ok:false, reason:'error', error:e, message:fbErrorMsg(e) };
     }
   };
+  // ══ FUSIÓN POR TROZOS (equipo/día) ══
+  // Cada guardado se fusiona con lo que hay en el servidor: de cada trozo (p. ej.
+  // data[LUNES][CASTILLA]) se envía lo LOCAL solo si este dispositivo lo cambió desde
+  // la última vez que lo leyó (base); si no, se respeta lo del servidor. Así dos
+  // perfiles editando equipos distintos a la vez no se pisan.
+  const _SEP = '\u0001';
+  const _PROF = { data:2, promInfo:2, modoPartido:2, modoDescanso:2, tipoPartido:2, historicoJugador:2,
+                  multiEq:2, movimientos:2, rivales:2,
+                  plantillas:1, origen:1, colNames:1, extraZonas:1, tiposConfig:1, notas:1, primerEquipoJugadores:1 };
+  const _CAMPOS_SEMANA = ['data','pos','promInfo','modoPartido','modoDescanso','tipoPartido','primerEquipoJugadores',
+                          'historicoJugador','multiEq','notas','fechas'];
+  const _bases = {}; // docKey -> último estado leído/guardado del servidor (sin sellar)
+  function _esObj(v){ return !!v && typeof v === 'object' && !Array.isArray(v); }
+  // Comparación canónica: claves ordenadas y sin listas/objetos vacíos (la app rellena
+  // zonas vacías al arrancar; eso no es un cambio real y no debe pisar al otro perfil).
+  function _canon(v){
+    if(Array.isArray(v)) return v.length ? v.map(_canon) : undefined;
+    if(_esObj(v)){
+      const o = {};
+      Object.keys(v).sort().forEach(k=>{ const c = _canon(v[k]); if(c !== undefined) o[k] = c; });
+      return Object.keys(o).length ? o : undefined;
+    }
+    return v === null ? undefined : v;
+  }
+  function _J(v){ const c = _canon(v); return c === undefined ? '\u0000' : JSON.stringify(c); }
+  function _clon(v){ return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+  function _trozos(obj){
+    const out = {};
+    function rec(v, prof, ruta){
+      if(prof === 0 || !_esObj(v)){ out[ruta.join(_SEP)] = v; return; }
+      Object.keys(v).forEach(k=>rec(v[k], prof-1, ruta.concat(k)));
+    }
+    Object.keys(obj||{}).forEach(campo=>{
+      if(campo.charAt(0) === '_') return;
+      const v = obj[campo];
+      if(campo === 'pos' && _esObj(v)){
+        Object.keys(v).forEach(k=>{
+          const p = k.split('|');
+          const g = 'pos' + _SEP + (p.length === 3 ? p[0]+'|'+p[1] : k);
+          (out[g] = out[g] || {})[k] = v[k];
+        });
+        return;
+      }
+      rec(v, _PROF[campo] || 0, [campo]);
+    });
+    return out;
+  }
+  function _desdeTrozos(tz){
+    const out = {};
+    Object.keys(tz).forEach(k=>{
+      const r = k.split(_SEP);
+      if(r[0] === 'pos' && r.length === 2 && _esObj(tz[k])){ out.pos = Object.assign(out.pos || {}, tz[k]); return; }
+      let o = out;
+      for(let i=0; i<r.length-1; i++){ if(!_esObj(o[r[i]])) o[r[i]] = {}; o = o[r[i]]; }
+      o[r[r.length-1]] = tz[k];
+    });
+    return out;
+  }
+  // base/local/server sin sellar. Devuelve { out, remotos }; out solo lleva los campos de local.
+  function _fusionarTrozos(base, local, server){
+    local = local || {};
+    const semanaDistinta = !!(local.ultimaSemanaKey && (
+      (server && server.ultimaSemanaKey && server.ultimaSemanaKey !== local.ultimaSemanaKey) ||
+      (base && base.ultimaSemanaKey && base.ultimaSemanaKey !== local.ultimaSemanaKey)));
+    const B = _trozos(base), L = _trozos(local), S = _trozos(server);
+    const res = {}; let remotos = 0;
+    new Set([...Object.keys(B), ...Object.keys(L), ...Object.keys(S)]).forEach(k=>{
+      const campo = k.split(_SEP)[0];
+      if(!(campo in local)) return;
+      let v;
+      if(!base || !server || (semanaDistinta && _CAMPOS_SEMANA.includes(campo))) v = L[k];
+      else if(_J(L[k]) === _J(B[k])){ v = S[k]; if(_J(S[k]) !== _J(L[k])) remotos++; }
+      else v = L[k];
+      if(v !== undefined) res[k] = _clon(v);
+    });
+    const out = _desdeTrozos(res);
+    Object.keys(local).forEach(c=>{
+      if(c.charAt(0) === '_' || c in out) return;
+      out[c] = Array.isArray(local[c]) ? [] : (_esObj(local[c]) ? {} : local[c]);
+    });
+    return { out, remotos };
+  }
+  window._fusionarTrozos = _fusionarTrozos;
+  window.fbFijarBase = function(docKey, obj){ _bases[docKey] = _clon(obj); };
+  window.fbBase = function(docKey){ return _bases[docKey]; };
   window.fbGuardarSesion = async function(nombre, payload){
     try{
       // IMPORTANTE: 'semanasGuardadas' NUNCA va dentro del documento principal — crece
@@ -285,6 +370,8 @@ try {
         const sucias = window._semanasSucias || new Set();
         for(const weekKey of claves){
           if(!sucias.has(weekKey)) continue;
+          // La semana actual se archiva DESPUÉS, desde lo fusionado (principal manda)
+          if(weekKey === payloadSinSemanas.ultimaSemanaKey) continue;
           const rArch = await window.fbGuardarSemanaArchivada(weekKey, semanasGuardadas[weekKey]);
           // Si NO se pudo archivar esa semana, no se continúa ni se marca como hecha:
           // seguir y sobrescribir "principal" borraría la única copia de esa semana.
@@ -323,12 +410,30 @@ try {
           // la próxima vez (no marcamos como limpiado)
         }
       }
-      await db.collection('sesiones').doc(nombre).set({
-        ...clean,
-        _nombre: nombre,
-        _ts: firebase.firestore.FieldValue.serverTimestamp()
-      }, { mergeFields: camposAEnviar });
-      return { ok:true };
+      const _ref = db.collection('sesiones').doc(nombre);
+      const local = JSON.parse(JSON.stringify(payloadSinSemanas));
+      let fusion = local, remotos = 0;
+      await db.runTransaction(async tx=>{
+        const snap = await tx.get(_ref);
+        const server = snap.exists ? _reconstruirDesdePorEq(snap.data()) : null;
+        const r = _fusionarTrozos(_bases[nombre], local, server);
+        fusion = r.out; remotos = r.remotos;
+        const cleanF = _aplicarFechaAClaves(JSON.parse(JSON.stringify(fusion)));
+        tx.set(_ref, { ...cleanF, _nombre: nombre, _ts: firebase.firestore.FieldValue.serverTimestamp() },
+               { mergeFields: Object.keys(cleanF).concat(['_nombre','_ts']) });
+      });
+      _bases[nombre] = _clon(fusion);
+      // Archivo de la semana actual = lo fusionado (así semanas/{key} tampoco pisa al otro perfil)
+      const kAct = fusion.ultimaSemanaKey;
+      const sucias2 = window._semanasSucias;
+      if(kAct && sucias2 && sucias2.has(kAct)){
+        const foto = {};
+        ['data','pos','promInfo','multiEq','modoPartido','modoDescanso','tipoPartido','primerEquipoJugadores','notas','origen','historicoJugador']
+          .forEach(c=>{ if(c in fusion) foto[c] = fusion[c]; });
+        const rA = await _escribirSemana(kAct, foto);
+        if(rA.ok){ sucias2.delete(kAct); _bases['semana:'+kAct] = _clon(foto); }
+      }
+      return { ok:true, fusion, remotos };
     }catch(e){
       console.error('fbGuardarSesion error:', e);
       return { ok:false, reason:'error', error:e, message:fbErrorMsg(e) };
@@ -336,19 +441,36 @@ try {
   };
   // Guarda la foto de UNA semana archivada en su propio documento — evita que el
   // documento principal crezca sin límite con cada semana nueva usada.
-  window.fbGuardarSemanaArchivada = async function(weekKey, snapshot){
+  // Escritura directa (sin fusión): mergeFields sustituye por completo cada campo
+  // enviado, para no acumular claves fechadas viejas sin límite.
+  async function _escribirSemana(weekKey, foto){
     try{
-      const clean = JSON.parse(JSON.stringify(snapshot));
-      // Misma protección que en fbGuardarSesion: sustituir por completo los campos
-      // enviados (data/pos incluidos) en vez de fusionarlos, para no acumular claves
-      // fechadas viejas sin límite en este documento tampoco.
-      const camposAEnviar = Object.keys(clean).concat(['_weekKey','_ts']);
+      const clean = JSON.parse(JSON.stringify(foto));
       await db.collection('semanas').doc(weekKey).set({
-        ...clean,
-        _weekKey: weekKey,
-        _ts: firebase.firestore.FieldValue.serverTimestamp()
-      }, { mergeFields: camposAEnviar });
+        ...clean, _weekKey: weekKey, _ts: firebase.firestore.FieldValue.serverTimestamp()
+      }, { mergeFields: Object.keys(clean).concat(['_weekKey','_ts']) });
       return { ok:true };
+    }catch(e){
+      console.error('_escribirSemana error:', e);
+      return { ok:false, reason:'error', error:e, message:fbErrorMsg(e) };
+    }
+  }
+  // base (opcional): estado del que parte 'snapshot'. Sin base se usa la última leída.
+  window.fbGuardarSemanaArchivada = async function(weekKey, snapshot, base){
+    try{
+      const local = JSON.parse(JSON.stringify(snapshot));
+      const _ref = db.collection('semanas').doc(weekKey);
+      const b = base !== undefined ? base : _bases['semana:'+weekKey];
+      let fusion = local, remotos = 0;
+      await db.runTransaction(async tx=>{
+        const snap = await tx.get(_ref);
+        const r = _fusionarTrozos(b, local, snap.exists ? snap.data() : null);
+        fusion = r.out; remotos = r.remotos;
+        tx.set(_ref, { ...fusion, _weekKey: weekKey, _ts: firebase.firestore.FieldValue.serverTimestamp() },
+               { mergeFields: Object.keys(fusion).concat(['_weekKey','_ts']) });
+      });
+      _bases['semana:'+weekKey] = _clon(fusion);
+      return { ok:true, fusion, remotos };
     }catch(e){
       console.error('fbGuardarSemanaArchivada error:', e);
       return { ok:false, reason:'error', error:e, message:fbErrorMsg(e) };
@@ -389,7 +511,9 @@ try {
         return { ok:false, reason:'not_found', message:'La sesión no existe en Firebase.' };
       }
       const raw = snap.data();
-      return { ok:true, data: _reconstruirDesdePorEq(raw) };
+      const _d = _reconstruirDesdePorEq(raw);
+      _bases[nombre] = _clon(_d);
+      return { ok:true, data: _d };
     }catch(e){
       console.error('fbCargarSesion error:', e);
       return { ok:false, reason:'error', error:e, message:fbErrorMsg(e) };
@@ -556,6 +680,78 @@ try {
       return { ok:false, reason:'error', error:e, message:fbErrorMsg(e) };
     }
   };
+  // ══ PERFILES Y BLOQUEO POR EQUIPO ══
+  // config/perfiles: { perfiles: { email: [equipos] } }
+  // config/bloqueos: { locks: { EQUIPO: {owner, email, ts} }, peticion: {de, email, para, equipos, ts, estado} }
+  const _refBloq = db.collection('config').doc('bloqueos');
+  window.fbCargarPerfiles = async function(){
+    try{
+      const snap = await db.collection('config').doc('perfiles').get();
+      return { ok:true, perfiles: (snap.exists && snap.data().perfiles) || {} };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e), perfiles:{} }; }
+  };
+  window.fbGuardarPerfiles = async function(perfiles){
+    try{
+      await db.collection('config').doc('perfiles').set({ perfiles: JSON.parse(JSON.stringify(perfiles)), _ts: firebase.firestore.FieldValue.serverTimestamp() });
+      return { ok:true };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
+  };
+  // Toma los equipos pedidos que estén libres, caducados o ya sean míos (o todos si forzar).
+  window.fbTomarEquipos = async function(miId, email, equipos, ttl, forzar){
+    try{
+      return await db.runTransaction(async tx=>{
+        const snap = await tx.get(_refBloq);
+        const d = snap.exists ? snap.data() : {};
+        const locks = Object.assign({}, d.locks || {});
+        const ahora = Date.now(), mios = [], ocupados = {};
+        equipos.forEach(eq=>{
+          const l = locks[eq];
+          if(forzar || !l || !l.owner || l.owner === miId || ahora - (l.ts||0) > ttl){
+            locks[eq] = { owner: miId, email: email||'', ts: ahora }; mios.push(eq);
+          } else ocupados[eq] = { owner: l.owner, email: l.email||'' };
+        });
+        tx.set(_refBloq, { locks, peticion: d.peticion || null });
+        return { ok:true, mios, ocupados };
+      });
+    }catch(e){ console.error('fbTomarEquipos error:', e); return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
+  };
+  // Suelta mis equipos (todos, o solo 'equipos'); si 'paraId' se ceden directamente a ese dispositivo.
+  window.fbSoltarEquipos = async function(miId, equipos, paraId, paraEmail){
+    try{
+      await db.runTransaction(async tx=>{
+        const snap = await tx.get(_refBloq);
+        const d = snap.exists ? snap.data() : {};
+        const locks = Object.assign({}, d.locks || {});
+        Object.keys(locks).forEach(eq=>{
+          if(!locks[eq] || locks[eq].owner !== miId) return;
+          if(equipos && !equipos.includes(eq)) return;
+          if(paraId) locks[eq] = { owner: paraId, email: paraEmail||'', ts: Date.now() };
+          else delete locks[eq];
+        });
+        let pet = d.peticion || null;
+        if(pet && pet.para === miId && paraId) pet = Object.assign({}, pet, { estado: 'aceptada' });
+        tx.set(_refBloq, { locks, peticion: pet });
+      });
+      return { ok:true };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
+  };
+  window.fbPedirControl = async function(peticion){
+    try{
+      await _refBloq.set({ peticion: Object.assign({}, peticion, { ts: Date.now(), estado: 'pendiente' }) }, { merge: true });
+      return { ok:true };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
+  };
+  window.fbResponderPeticion = async function(estado){
+    try{
+      const snap = await _refBloq.get();
+      const pet = snap.exists ? snap.data().peticion : null;
+      if(pet) await _refBloq.set({ peticion: Object.assign({}, pet, { estado }) }, { merge: true });
+      return { ok:true };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
+  };
+  window.fbEscucharBloqueos = function(callback){
+    return _refBloq.onSnapshot(snap=>callback(snap.exists ? snap.data() : {}), err=>console.error('fbEscucharBloqueos error:', err));
+  };
   // (firebase-ready ahora se dispara desde onAuthStateChanged tras login)
 
 } catch (errorInicial) {
@@ -583,4 +779,11 @@ try {
   window.fbEscucharSesion = function(){ return function(){}; }; // no-op: devuelve un "cancelar" vacío
   window.fbTogglePortero = _fbStub(MSG);
   window.fbSetPorterosCompleto = _fbStub(MSG);
+  window.fbCargarPerfiles = async function(){ return { ok:false, perfiles:{}, message:MSG }; };
+  window.fbGuardarPerfiles = _fbStub(MSG);
+  window.fbTomarEquipos = _fbStub(MSG);
+  window.fbSoltarEquipos = _fbStub(MSG);
+  window.fbPedirControl = _fbStub(MSG);
+  window.fbResponderPeticion = _fbStub(MSG);
+  window.fbEscucharBloqueos = function(){ return function(){}; };
 }
