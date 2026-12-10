@@ -460,6 +460,7 @@ async function ejecutarCopia(){
     const lunesDestKey = _copySemanaDestLunes.getFullYear()+'-'+String(_copySemanaDestLunes.getMonth()+1).padStart(2,'0')+'-'+String(_copySemanaDestLunes.getDate()).padStart(2,'0');
     const esMismaSemana = fechasDest['LUNES'] === FECHAS['LUNES'];
     if(esMismaSemana){ toast('⚠️ La semana destino es la misma que la actual'); return; }
+    if(lunesDestKey === claveSemanaHoy()){ toast('⚠️ Para copiar a la semana actual, vuelve a ella y copia desde allí (eligiendo la semana origen)'); return; }
     toast('📅 Preparando semana destino…');
     const fotoDest = await obtenerOCrearFotoSemana(lunesDestKey);
     _copyDestinoSemanaLunesActual = _copySemanaDestLunes;
@@ -478,6 +479,7 @@ async function ejecutarCopia(){
       if(esMismaSemana){
         _copyDiasDest.forEach(d=>copyDiaBase(datosOrigenSemana, posOrigenSemana, promInfoOrigenSemana, _copyDiaOrigen, d, eqs, _copyModo));
       } else {
+        if(lunesDestKey === claveSemanaHoy()){ toast('⚠️ Para copiar a la semana actual, vuelve a ella y copia desde allí (eligiendo la semana origen)'); return; }
         // Copiar a una semana DISTINTA a la actual: se lee/crea esa semana, se copia
         // en su propia estructura (sin tocar la sesión en vivo), y se guarda
         // directamente en su documento de Firebase.
