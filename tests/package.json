@@ -1,0 +1,10 @@
+{
+  "name": "promotions-tests",
+  "private": true,
+  "scripts": {
+    "test": "node run-tests.js"
+  },
+  "devDependencies": {
+    "playwright": "1.49.1"
+  }
+}
