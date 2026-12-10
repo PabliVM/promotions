@@ -30,7 +30,7 @@ async function difundir(origen, k, json){
   const v = VERS[k] || 0; // las páginas ignoran versiones más viejas (como Firestore, en orden)
   for(const q of ABIERTAS) if(q !== origen) await q.evaluate(([k, j, v]) => window.__remoteSet && window.__remoteSet(k, j, v), [k, json, v]).catch(()=>{});
 }
-async function abrir(browser, fecha, email){
+async function abrir(browser, fecha, email, init){
   const ctx = await browser.newContext();
   const p = await ctx.newPage();
   p.errores = [];
@@ -63,6 +63,7 @@ async function abrir(browser, fecha, email){
     }
     return r.fulfill({ body: '', contentType: 'application/javascript' }); // CDNs externos: vacíos
   });
+  if(init) await p.addInitScript(init);
   await p.goto('http://app/index.html');
   await p.waitForFunction(() => typeof window.irASemanaLunes === 'function' && typeof _semanaKeyActual === 'string');
   await p.waitForTimeout(1500);
@@ -429,6 +430,145 @@ const PRUEBAS = {
     check('lunes 14 con lo de A', campo(s,'LUNES').includes('L1'), campo(s,'LUNES'));
     await irA(p, 2026, 12, 7); s = await est(p);
     check('semana del 7 con lo de B', s.data.VIERNES['JUVENIL B'].campo.includes('V1') && s.data.SÁBADO['JUVENIL B'].campo.includes('V2'));
+    await p.cerrar();
+  },
+  // ───────── Fallos encontrados en la auditoría independiente (regresión) ─────────
+  async 'Auditoría: calendario entre diciembre y enero abre el año bueno'(b){
+    semilla('2026-12-28');
+    const p = await abrir(b, '2026-12-30T10:00');
+    await irA(p, 2027, 1, 4);
+    const v = await p.evaluate(() => { let r = null; window.elegirFechaOtraSemana = x => { r = x; }; abrirCal(); return r && [r.getFullYear(), r.getMonth(), r.getDate()]; });
+    check('abre en 4-ene-2027', JSON.stringify(v) === '[2027,0,4]', v);
+    await p.cerrar();
+  },
+  async 'Auditoría: cambiar a un día vacío no bloquea el guardado'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await editar(p, function(){ data.MIÉRCOLES.CASTILLA.campo.push('A','B','C'); }); await esperarGuardado(p);
+    await editar(p, function(){ dia = 'JUEVES'; fijarTotalJugadoresConocido(); dia = 'MIÉRCOLES'; });
+    await p.evaluate(() => { dia = 'JUEVES'; }); await editar(p, function(){ data.JUEVES.CASTILLA.lesionados.push('D'); });
+    await esperarGuardado(p);
+    const aviso = await p.evaluate(() => !!window._frenoYaAvisado);
+    await p.cerrar();
+    p = await abrir(b, '2026-12-09T12:00');
+    check('sin aviso de freno', !aviso);
+    check('lesionado del jueves guardado', (await est(p)).data.JUEVES.CASTILLA.lesionados.includes('D'));
+    await p.cerrar();
+  },
+  async 'Auditoría: el rival es de su semana'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await p.evaluate(() => guardarRival('CASTILLA', 'RIVAL-7', 'SÁBADO')); await esperarGuardado(p);
+    await irA(p, 2026, 12, 21);
+    await p.evaluate(() => guardarRival('CASTILLA', 'RIVAL-24', 'JUEVES')); await p.waitForTimeout(300);
+    await irA(p, 2026, 12, 7);
+    check('semana actual: su rival', await p.evaluate(() => rivales.SÁBADO && rivales.SÁBADO.CASTILLA) === 'RIVAL-7');
+    check('semana actual: sin el rival del 24', !(await p.evaluate(() => rivales.JUEVES && rivales.JUEVES.CASTILLA)));
+    await p.cerrar();
+    p = await abrir(b, '2026-12-24T10:00');
+    check('el 24-dic tiene su rival', await p.evaluate(() => rivales.JUEVES && rivales.JUEVES.CASTILLA) === 'RIVAL-24');
+    await irA(p, 2026, 12, 7);
+    check('la semana del 7 conserva el suyo', await p.evaluate(() => rivales.SÁBADO && rivales.SÁBADO.CASTILLA) === 'RIVAL-7');
+    await p.cerrar();
+  },
+  async 'Auditoría: salir de la app justo después de editar'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await ponerCampo(p, 'JUEVES', 'A');
+    await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+    await p.waitForTimeout(700); await p.cerrar();
+    p = await abrir(b, '2026-12-09T12:00');
+    check('semana actual: guardado', campo(await est(p), 'JUEVES').includes('A')); await p.cerrar();
+    p = await abrir(b, '2026-12-09T10:00');
+    await irA(p, 2026, 12, 21); await ponerCampo(p, 'JUEVES', 'B');
+    await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+    await p.waitForTimeout(700); await p.cerrar();
+    p = await abrir(b, '2026-12-24T10:00');
+    check('semana futura: guardado', campo(await est(p), 'JUEVES').includes('B')); await p.cerrar();
+  },
+  async 'Auditoría: sin conexión se sigue reintentando hasta guardar'(b){
+    const off = p => p.evaluate(() => { window.__rt = window._db.runTransaction; window._db.runTransaction = async () => { throw new Error('unavailable'); }; });
+    const on = (p, evento) => p.evaluate(ev => { window._db.runTransaction = window.__rt; if(ev) window.dispatchEvent(new Event('online')); }, evento);
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-10T10:00');
+    await irA(p, 2026, 12, 21); await off(p);
+    await ponerCampo(p, 'JUEVES', 'A'); await p.waitForTimeout(3000);
+    check('aviso rojo visible sin conexión', await p.evaluate(() => !!document.getElementById('aviso-guardado-fallido')));
+    await on(p, true); await p.waitForTimeout(3000);
+    let w = STORE['semanas/2026-12-21'];
+    check('semana futura: llega al volver la conexión', w && w.data.JUEVES.CASTILLA.campo.includes('A'));
+    await off(p); await irA(p, 2026, 12, 7).catch(()=>{});
+    await p.cerrar();
+    p = await abrir(b, '2026-12-10T10:00'); await off(p);
+    await ponerCampo(p, 'JUEVES', 'B'); await p.waitForTimeout(16000);
+    check('semana actual: sigue pendiente (no se da por perdido)', await p.evaluate(() => window._hayGuardadoPendiente));
+    await on(p, false); await p.waitForTimeout(13000);
+    check('semana actual: guardado solo al volver (sin evento)', JSON.stringify(STORE['sesiones/principal']).includes('"B"'));
+    await p.cerrar();
+    p = await abrir(b, '2026-12-13T23:50'); await off(p);
+    let recargas = 0; p.on('framenavigated', () => recargas++);
+    await ponerCampo(p, 'DOMINGO', 'C'); await p.waitForTimeout(16000);
+    await p.evaluate(() => { window.__off += 20 * 60000; window.dispatchEvent(new Event('focus')); }); await p.waitForTimeout(1500);
+    check('domingo noche sin conexión: no recarga con cambios pendientes', recargas === 0);
+    await on(p, true); await p.waitForTimeout(4000);
+    await p.cerrar();
+    p = await abrir(b, '2026-12-14T10:00'); await irA(p, 2026, 12, 7);
+    check('el cambio del domingo sobrevive', campo(await est(p), 'DOMINGO').includes('C'));
+    await p.cerrar();
+  },
+  async 'Auditoría: lunes sin poder leer la semana preparada'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-12T10:00');
+    await irA(p, 2026, 12, 14); await ponerCampo(p, 'LUNES', 'C'); await esperarGuardado(p); await p.cerrar();
+    const flaky = `(()=>{ let f; const t0 = Date.now(); Object.defineProperty(window,'fbCargarSemanaArchivada',{configurable:true, set(v){f=v;}, get(){ return async (...a)=>{ if(Date.now() - t0 < 6000) return {ok:false, reason:'error', message:'unavailable'}; return f(...a); }; }}); })();`;
+    p = await abrir(b, '2026-12-14T09:00', 'a@test.com', flaky);
+    check('mientras no puede leer: aviso de carga', await p.evaluate(() => !!document.getElementById('aviso-carga-semana')));
+    await p.waitForFunction(() => !document.getElementById('aviso-carga-semana'), null, { timeout: 30000 });
+    let s = await est(p);
+    check('cuando vuelve la conexión: lo preparado aparece', s.key === '2026-12-14' && campo(s, 'LUNES').includes('C'), campo(s, 'LUNES'));
+    await ponerCampo(p, 'MARTES', 'D'); await esperarGuardado(p);
+    if(process.env.DEBUG) console.log('LOCAL', JSON.stringify((await est(p)).data.MARTES.CASTILLA.campo), 'STORE', STORE['sesiones/principal'].ultimaSemanaKey, Object.keys(STORE['sesiones/principal'].data).join(), JSON.stringify(STORE['sesiones/principal'].fechas), Object.entries(STORE['sesiones/principal'].data).map(([k,v])=>k+':'+v.CASTILLA.campo).join(' '), await p.evaluate(()=>[window._cambiandoSemana, window._hayGuardadoPendiente]));
+    await p.cerrar();
+    p = await abrir(b, '2026-12-14T12:00'); s = await est(p);
+    check('tras recargar: lunes C y martes D', campo(s, 'LUNES').includes('C') && campo(s, 'MARTES').includes('D'), { key: s.key, L: campo(s, 'LUNES'), M: campo(s, 'MARTES'), cs: STORE['sesiones/principal'].ultimaSemanaKey });
+    await p.cerrar();
+  },
+  async 'Auditoría: dos cambios de semana seguidos no mezclan semanas'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await ponerCampo(p, 'JUEVES', 'A'); await esperarGuardado(p);
+    await p.evaluate(() => { irASemanaLunes(new Date(2026, 11, 14)); irASemanaLunes(new Date(2026, 11, 21)); });
+    await p.waitForTimeout(4000);
+    const s = await est(p);
+    check('acaba en la última semana pedida', s.key === '2026-12-21', s.key);
+    check('la del 21 no tiene lo de la actual', !campo(s, 'JUEVES').includes('A'));
+    const w = STORE['semanas/2026-12-14'];
+    check('la del 14 no es copia de la actual', !w || !w.data.JUEVES.CASTILLA.campo.includes('A'));
+    await p.cerrar();
+  },
+  async 'Auditoría: el lunes los dos abren a la vez (cada uno con lo suyo preparado)'(b){
+    semilla('2026-12-07', true);
+    let pa = await abrir(b, '2026-12-11T10:00', 'a@test.com');
+    let pb = await abrir(b, '2026-12-11T10:00', 'b@test.com');
+    await editar(pa, function(){ data.VIERNES.CASTILLA.campo.push('A'); });
+    await editar(pb, function(){ data.VIERNES['JUVENIL B'].campo.push('J1'); });
+    await esperarGuardado(pa); await esperarGuardado(pb);
+    await irA(pa, 2026, 12, 14); await irA(pb, 2026, 12, 14);
+    await editar(pa, function(){ data.LUNES.CASTILLA.campo.push('C'); });
+    await editar(pb, function(){ data.LUNES['JUVENIL B'].campo.push('J2'); });
+    await esperarGuardado(pa); await esperarGuardado(pb);
+    await pa.cerrar(); await pb.cerrar();
+    [pa, pb] = await Promise.all([abrir(b, '2026-12-14T09:00', 'a@test.com'), abrir(b, '2026-12-14T09:00', 'b@test.com')]);
+    await editar(pa, function(){ data.MARTES.CASTILLA.campo.push('D'); });
+    await editar(pb, function(){ data.MARTES['JUVENIL B'].campo.push('J3'); });
+    await esperarGuardado(pa); await esperarGuardado(pb);
+    await pa.cerrar(); await pb.cerrar();
+    const p = await abrir(b, '2026-12-14T12:00', 'a@test.com'); let s = await est(p);
+    const L = s.data.LUNES, M = s.data.MARTES;
+    check('semana nueva: lo preparado por los dos', L.CASTILLA.campo.includes('C') && L['JUVENIL B'].campo.includes('J2'), [L.CASTILLA.campo, L['JUVENIL B'].campo]);
+    check('semana nueva: lo editado el lunes por los dos', M.CASTILLA.campo.includes('D') && M['JUVENIL B'].campo.includes('J3'), [M.CASTILLA.campo, M['JUVENIL B'].campo]);
+    await irA(p, 2026, 12, 7); s = await est(p);
+    check('semana anterior intacta (los dos)', s.data.VIERNES.CASTILLA.campo.includes('A') && s.data.VIERNES['JUVENIL B'].campo.includes('J1') && !s.data.LUNES.CASTILLA.campo.includes('C'));
     await p.cerrar();
   },
 };

@@ -109,7 +109,7 @@ function renderCardsSemana(grid){
         return dd && mm && parseInt(dd)===hoy.getDate() && parseInt(mm)===(hoy.getMonth()+1);
       })();
       const [dd2,mm2] = (fechaStr||'').split('/');
-      const aaStr = String(hoy.getFullYear()).slice(2);
+      const aaStr = (fechaCompletaDeDia(d, _semanaKeyActual) || String(hoy.getFullYear())).slice(2, 4);
       const fechaFmt = dd2 && mm2 ? dd2.padStart(2,'0')+'/'+mm2.padStart(2,'0')+'/'+aaStr : d;
 
       const diaOrig = dia;
@@ -153,7 +153,7 @@ function renderCardsSemana(grid){
         return dd && mm && parseInt(dd)===hoy.getDate() && parseInt(mm)===(hoy.getMonth()+1);
       })();
       const [dd2,mm2] = (fechaStr||'').split('/');
-      const aaStr = String(hoy.getFullYear()).slice(2);
+      const aaStr = (fechaCompletaDeDia(d, _semanaKeyActual) || String(hoy.getFullYear())).slice(2, 4);
       const fechaFmt = dd2 && mm2 ? dd2.padStart(2,'0')+'/'+mm2.padStart(2,'0')+'/'+aaStr : d;
 
       const diaOrig = dia;

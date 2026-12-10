@@ -81,7 +81,7 @@ function guardarFotoSemanaActual(){
   if(!_semanaKeyActual) return;
   _semanasGuardadas[_semanaKeyActual] = JSON.parse(JSON.stringify({
     data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
-    primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador
+    primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador, rivales: window.rivales || {}
   }));
   // Semana que no se pudo leer de Firebase: no archivarla encima (borraría la real)
   if(window._semanaSinLeer === _semanaKeyActual) return;
@@ -141,6 +141,7 @@ async function cargarFotoSemana(key){
   modoPartido = foto.modoPartido; modoDescanso = foto.modoDescanso; tipoPartido = foto.tipoPartido;
   primerEquipoJugadores = foto.primerEquipoJugadores || {};
   window._notasData = foto.notas || {};
+  window.rivales = foto.rivales || {};
   if(foto.origen) origen = foto.origen;
   historicoJugador = foto.historicoJugador || {};
   if(window._baseDesdeLocalTrasCargar){ window._baseDesdeLocalTrasCargar = false; fijarBaseDesdeLocal(); }
@@ -200,14 +201,14 @@ function fijarBaseDesdeLocal(){
   } else {
     window.fbFijarBase('semana:'+_semanaKeyActual, {
       data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
-      primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador
+      primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador, rivales: window.rivales || {}
     });
   }
 }
 function crearSemanaVacia(){
   data = JSON.parse(JSON.stringify(RAW));
   pos = {}; promInfo = {}; multiEq = {}; modoPartido = {}; modoDescanso = {};
-  tipoPartido = {}; primerEquipoJugadores = {}; window._notasData = {};
+  tipoPartido = {}; primerEquipoJugadores = {}; window._notasData = {}; window.rivales = {};
   historicoJugador = {};
   EQUIPOS.forEach(eq=>{
     (plantillas[eq]||[]).forEach(nombre=>{
@@ -361,7 +362,11 @@ var _ultimoTotalJugadoresConocido = null;
 var _ultimoTotalCampoConocido = null;
 function fijarTotalJugadoresConocido(){
   _ultimoTotalJugadoresConocido = EQUIPOS.reduce((acc,eq)=>acc+(plantillas[eq]||[]).length, 0);
-  _ultimoTotalCampoConocido = EQUIPOS.reduce((acc,eq)=>acc+(data[dia]?.[eq]?.campo||[]).length, 0);
+  _ultimoTotalCampoConocido = _totalCampoSemana();
+}
+// Toda la semana (antes solo el día seleccionado: al cambiar a un día vacío saltaba el freno y no se guardaba)
+function _totalCampoSemana(){
+  return DIAS.reduce((a,d)=>a+EQUIPOS.reduce((acc,eq)=>acc+(data[d]?.[eq]?.campo||[]).length, 0), 0);
 }
 function hayQueFrenarGuardado(){
   if(_ultimoTotalJugadoresConocido !== null && _ultimoTotalJugadoresConocido >= 5){
@@ -373,7 +378,7 @@ function hayQueFrenarGuardado(){
   // vez: el campo se vació sin que nadie se diera cuenta, y esa foto vacía se terminó
   // guardando y archivando como si fuera buena, perdiendo la colocación real.
   if(_ultimoTotalCampoConocido !== null && _ultimoTotalCampoConocido >= 3){
-    const totalCampoActual = EQUIPOS.reduce((acc,eq)=>acc+(data[dia]?.[eq]?.campo||[]).length, 0);
+    const totalCampoActual = _totalCampoSemana();
     if(totalCampoActual === 0) return true;
   }
   return false;
@@ -2326,6 +2331,16 @@ function toggleDarkMaestro(){
   }catch(e){}
 })();
 initTiposConfig();
+function _avisoCargaSemana(mostrar){
+  let el = document.getElementById('aviso-carga-semana');
+  if(!mostrar){ if(el) el.remove(); return; }
+  if(el) return;
+  el = document.createElement('div');
+  el.id = 'aviso-carga-semana';
+  el.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(15,23,42,.75);color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font-family:\'Segoe UI\',sans-serif;font-size:15px;font-weight:700;';
+  el.textContent = '⏳ Sin conexión: no se puede cargar la semana nueva. Reintentando… (no se ha perdido nada)';
+  document.body.appendChild(el);
+}
 async function arrancarDesdeFirebase(){
   async function _esperarRenderListo(){
     if(typeof window.render === 'function') return;
@@ -2370,11 +2385,13 @@ async function arrancarDesdeFirebase(){
       // archivaba sin ellos y, además, pisaban luego los de la semana nueva).
       if(payload.primerEquipoJugadores && typeof payload.primerEquipoJugadores === 'object') primerEquipoJugadores = payload.primerEquipoJugadores;
       if(payload.notas       && typeof payload.notas==='object')       window._notasData = payload.notas;
+      // Rival de cada día: también es de su semana (antes era uno para todas)
+      if(payload.rivales     && typeof payload.rivales==='object')     window.rivales = payload.rivales;
       if(payload.ultimaSemanaKey && payload.ultimaSemanaKey !== _semanaKeyActual){
         const _kAnt = payload.ultimaSemanaKey;
         const _fotoAnt = JSON.parse(JSON.stringify({
           data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
-          primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador
+          primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador, rivales: window.rivales || {}
         }));
         // Solo archivar principal sobre semanas/{anterior} si es MÁS reciente que lo que
         // ya hay ahí (si se editó esa semana después, desde el calendario, no pisarla).
@@ -2395,8 +2412,13 @@ async function arrancarDesdeFirebase(){
           window._semanasSucias.add(_kAnt);
         }
         let _cargadaHoy = await cargarFotoSemana(_semanaKeyActual);
-        for(let _i=0; !_cargadaHoy && window._falloLecturaSemana && _i<2; _i++){
-          await new Promise(r=>setTimeout(r, 1500));
+        // Si no se puede LEER la semana nueva (conexión), no arrancar con una vacía:
+        // se reintenta hasta poder leerla (antes, tras 3 s, se empezaba vacía y lo
+        // preparado de antemano acababa pisado).
+        for(let _i=0; !_cargadaHoy && window._falloLecturaSemana; _i++){
+          _avisoCargaSemana(true);
+          window._cambiandoSemana = true; // nada se guarda mientras tanto
+          await new Promise(r=>setTimeout(r, Math.min(1500 * (_i + 1), 10000)));
           _cargadaHoy = await cargarFotoSemana(_semanaKeyActual);
         }
         if(!_cargadaHoy){
@@ -2411,7 +2433,6 @@ async function arrancarDesdeFirebase(){
         const distintas = Object.keys(FECHAS).some(d=>payload.fechas[d] && payload.fechas[d] !== FECHAS[d] && payload.ultimaSemanaKey === _semanaKeyActual);
         if(distintas) console.warn('[aviso semana] Las fechas guardadas no coinciden con las de la semana activa aunque la clave de semana sí — revisar.');
       }
-      if(payload.rivales     && typeof payload.rivales==='object')     window.rivales = payload.rivales;
       EQUIPOS.forEach(eq=>{
         if(!colNames[eq]) colNames[eq]=['PROMOCIONADOS','LESIONADOS','OTROS'];
         if(colNames[eq][0]==='1ER EQUIPO') colNames[eq][0]='PROMOCIONADOS';
@@ -2500,6 +2521,7 @@ async function arrancarDesdeFirebase(){
       render(); renderMultiEqBar();
       console.log('✅ Sesión principal cargada desde Firebase');
       fijarBaseDesdeLocal(); // base de la fusión = estado ya normalizado
+      if(document.getElementById('aviso-carga-semana')){ window._cambiandoSemana = false; _avisoCargaSemana(false); }
       iniciarEscuchaEnVivo();
       fijarTotalJugadoresConocido();
       hacerBackupDiarioSiHaceFalta();
@@ -2531,6 +2553,7 @@ async function arrancarDesdeFirebase(){
     }
   }catch(e){
     console.warn('[arranque] Firebase no disponible, usando datos locales:', e);
+    if(document.getElementById('aviso-carga-semana')){ window._cambiandoSemana = false; _avisoCargaSemana(false); }
     initTiposConfig(); await _esperarRenderListo(); render();
   }
 }

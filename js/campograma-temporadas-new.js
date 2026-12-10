@@ -93,13 +93,15 @@ window._hayGuardadoPendiente = false; // true desde que hay un cambio local hast
 // ¿La semana que se está viendo/editando ahora mismo es de verdad la semana real de
 // HOY? Si no, cualquier guardado debe ir al documento de ESA semana, nunca a
 // "principal" (que representa solo la sesión en vivo de hoy).
-function esSemanaActualDeVerdad(){
+function claveSemanaHoy(){
   const hoy = new Date();
   const dow = hoy.getDay();
   const diff = dow===0 ? -6 : 1-dow;
   const lun = new Date(hoy); lun.setDate(hoy.getDate()+diff);
-  const keyHoy = lun.getFullYear()+'-'+String(lun.getMonth()+1).padStart(2,'0')+'-'+String(lun.getDate()).padStart(2,'0');
-  return keyHoy === _semanaKeyActual;
+  return lun.getFullYear()+'-'+String(lun.getMonth()+1).padStart(2,'0')+'-'+String(lun.getDate()).padStart(2,'0');
+}
+function esSemanaActualDeVerdad(){
+  return claveSemanaHoy() === _semanaKeyActual;
 }
 function autoGuardar(){
   // Durante un cambio de semana los datos en memoria y la clave de semana no coinciden
@@ -115,7 +117,8 @@ function autoGuardar(){
   // en el sitio real de esa semana — y se perdía al recargar.
   if(typeof guardarFotoSemanaActual === 'function') guardarFotoSemanaActual();
   clearTimeout(_autoSaveTimer);
-  _autoSaveTimer=setTimeout(async ()=>{
+  _autoSaveTimer=setTimeout(window._tareaGuardado = async ()=>{
+    window._tareaGuardado = null;
     if(window._cambiandoSemana){ autoGuardar(); return; }
     const miVersion = _guardadoVersion; // versión en el momento de EMPEZAR a guardar esto
     try{
@@ -182,7 +185,7 @@ function autoGuardar(){
       if(!esSemanaActualDeVerdad() && typeof window.fbGuardarSemanaArchivada === 'function' && _semanaKeyActual){
         const snapshot = JSON.parse(JSON.stringify({
           data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
-          primerEquipoJugadores, notas: window._notasData||{}, origen, historicoJugador
+          primerEquipoJugadores, notas: window._notasData||{}, origen, historicoJugador, rivales: window.rivales||{}
         }));
         const _keyGuardada = _semanaKeyActual;
         window.fbGuardarSemanaArchivada(_keyGuardada, snapshot).then(res=>{
@@ -191,9 +194,10 @@ function autoGuardar(){
             if(res.remotos && _keyGuardada === _semanaKeyActual && typeof aplicarFusionLocal === 'function'
                && aplicarFusionLocal(res.fusion, snapshot)){ render(); }
             ocultarAvisoGuardadoFallido();
-            if(window._semanasSucias) window._semanasSucias.delete(_semanaKeyActual);
+            if(window._semanasSucias) window._semanasSucias.delete(_keyGuardada);
           } else {
             mostrarAvisoGuardadoFallido();
+            if(_keyGuardada === _semanaKeyActual) _programarReintentoGuardado();
           }
         });
         return;
@@ -247,6 +251,7 @@ function intentarGuardarConReintentos(sesion, payload, miVersion, intento){
       if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
       window._principalSinGuardar = true;
       mostrarAvisoGuardadoFallido();
+      _programarReintentoGuardado();
     }
   }).catch(e=>{
     console.warn('Auto-sync Firebase excepción (intento '+(intento+1)+'):', e);
@@ -257,9 +262,30 @@ function intentarGuardarConReintentos(sesion, payload, miVersion, intento){
       if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
       window._principalSinGuardar = true;
       mostrarAvisoGuardadoFallido();
+      _programarReintentoGuardado();
     }
   });
 }
+// Sin conexión: seguir reintentando (antes se rendía tras 3 intentos y el cambio se
+// perdía; además, al marcarse "sin pendientes", la recarga automática del lunes lo tiraba)
+var _reintentoGuardadoTimer = null;
+function _programarReintentoGuardado(){
+  window._hayGuardadoPendiente = true;
+  clearTimeout(_reintentoGuardadoTimer);
+  _reintentoGuardadoTimer = setTimeout(()=>{ if(window._hayGuardadoPendiente) autoGuardar(); }, 10000);
+}
+window.addEventListener('online', ()=>{
+  if(window._hayGuardadoPendiente){ clearTimeout(_reintentoGuardadoTimer); autoGuardar(); }
+});
+// Al salir de la app/pestaña (o bloquear el móvil): guardar YA lo pendiente, sin esperar 1,5 s
+function guardarYaSiPendiente(){
+  if(!window._hayGuardadoPendiente || window._cambiandoSemana || !window._tareaGuardado) return;
+  clearTimeout(_autoSaveTimer);
+  window._tareaGuardado();
+}
+window.guardarYaSiPendiente = guardarYaSiPendiente;
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden') guardarYaSiPendiente(); });
+window.addEventListener('pagehide', guardarYaSiPendiente);
 // Aviso persistente (no desaparece solo) de que el último guardado ha fallado del
 // todo tras varios reintentos — se queda fijo arriba hasta que se resuelva.
 function mostrarAvisoGuardadoFallido(){

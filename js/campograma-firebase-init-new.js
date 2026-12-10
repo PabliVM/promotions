@@ -278,7 +278,7 @@ try {
                   multiEq:2, movimientos:2, rivales:2,
                   plantillas:1, origen:1, colNames:1, extraZonas:1, tiposConfig:1, notas:1, primerEquipoJugadores:1 };
   const _CAMPOS_SEMANA = ['data','pos','promInfo','modoPartido','modoDescanso','tipoPartido','primerEquipoJugadores',
-                          'historicoJugador','multiEq','notas','fechas'];
+                          'historicoJugador','multiEq','notas','fechas','rivales','ultimaSemanaKey'];
   const _bases = {}; // docKey -> último estado leído/guardado del servidor (sin sellar)
   function _esObj(v){ return !!v && typeof v === 'object' && !Array.isArray(v); }
   // Comparación canónica: claves ordenadas y sin listas/objetos vacíos (la app rellena
@@ -413,6 +413,8 @@ try {
       const _ref = db.collection('sesiones').doc(nombre);
       const local = JSON.parse(JSON.stringify(payloadSinSemanas));
       let fusion = local, remotos = 0;
+      const sucias2 = window._semanasSucias;
+      let fotoAct = null;
       await db.runTransaction(async tx=>{
         const snap = await tx.get(_ref);
         const server = snap.exists ? _reconstruirDesdePorEq(snap.data()) : null;
@@ -421,18 +423,20 @@ try {
         const cleanF = _aplicarFechaAClaves(JSON.parse(JSON.stringify(fusion)));
         tx.set(_ref, { ...cleanF, _nombre: nombre, _ts: firebase.firestore.FieldValue.serverTimestamp() },
                { mergeFields: Object.keys(cleanF).concat(['_nombre','_ts']) });
+        // Archivo de la semana actual = lo fusionado, en la MISMA transacción (antes iba
+        // aparte y una escritura lenta de otro dispositivo podía llegar tarde y pisarlo)
+        fotoAct = null;
+        const kAct = fusion.ultimaSemanaKey;
+        if(kAct && sucias2 && sucias2.has(kAct)){
+          fotoAct = {};
+          _CAMPOS_FOTO.forEach(c=>{ if(c in fusion) fotoAct[c] = fusion[c]; });
+          const fa = JSON.parse(JSON.stringify(fotoAct));
+          tx.set(db.collection('semanas').doc(kAct), { ...fa, _weekKey: kAct, _ts: firebase.firestore.FieldValue.serverTimestamp() },
+                 { mergeFields: Object.keys(fa).concat(['_weekKey','_ts']) });
+        }
       });
       _bases[nombre] = _clon(fusion);
-      // Archivo de la semana actual = lo fusionado (así semanas/{key} tampoco pisa al otro perfil)
-      const kAct = fusion.ultimaSemanaKey;
-      const sucias2 = window._semanasSucias;
-      if(kAct && sucias2 && sucias2.has(kAct)){
-        const foto = {};
-        ['data','pos','promInfo','multiEq','modoPartido','modoDescanso','tipoPartido','primerEquipoJugadores','notas','origen','historicoJugador']
-          .forEach(c=>{ if(c in fusion) foto[c] = fusion[c]; });
-        const rA = await _escribirSemana(kAct, foto);
-        if(rA.ok){ sucias2.delete(kAct); _bases['semana:'+kAct] = _clon(foto); }
-      }
+      if(fotoAct){ sucias2.delete(fusion.ultimaSemanaKey); _bases['semana:'+fusion.ultimaSemanaKey] = _clon(fotoAct); }
       return { ok:true, fusion, remotos };
     }catch(e){
       console.error('fbGuardarSesion error:', e);
@@ -443,6 +447,7 @@ try {
   // documento principal crezca sin límite con cada semana nueva usada.
   // Escritura directa (sin fusión): mergeFields sustituye por completo cada campo
   // enviado, para no acumular claves fechadas viejas sin límite.
+  const _CAMPOS_FOTO = ['data','pos','promInfo','multiEq','modoPartido','modoDescanso','tipoPartido','primerEquipoJugadores','notas','origen','historicoJugador','rivales'];
   async function _escribirSemana(weekKey, foto){
     try{
       const clean = JSON.parse(JSON.stringify(foto));

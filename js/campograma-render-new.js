@@ -104,12 +104,10 @@ let _calFecha = new Date();
 var _calLunesSel = null;
 const DIAS_DOW = ['L','M','X','J','V','S','D'];
 function abrirCal(){
-  const partes = FECHAS['LUNES'] ? FECHAS['LUNES'].split('/') : null;
+  // Año de la semana que se está viendo (no el de hoy: fallaba entre diciembre y enero)
   let valorActual = null;
-  if(partes){
-    const hoy = new Date();
-    valorActual = new Date(hoy.getFullYear(), parseInt(partes[1])-1, parseInt(partes[0]));
-  }
+  const mk = /^(\d{4})-(\d{2})-(\d{2})$/.exec(_semanaKeyActual || '');
+  if(mk) valorActual = new Date(+mk[1], +mk[2]-1, +mk[3]);
   elegirFechaOtraSemana(valorActual, (fecha)=>{
     _calLunesSel = fecha;
     aplicarSemana();
@@ -176,8 +174,27 @@ function resetCal(){
   if(!_calModoCopia) FECHAS = calcFechasSemana(new Date());
   renderCal();
 }
+// Un cambio de semana cada vez: si llega otro mientras se carga, se hace después con la
+// última semana pedida (antes dos toques rápidos podían copiar una semana encima de otra)
+var _aplicandoSemana = false, _semanaEnCola = null;
 async function aplicarSemana(){
+  if(_aplicandoSemana && !_calModoCopia){
+    if(_calLunesSel) _semanaEnCola = new Date(_calLunesSel);
+    return;
+  }
+  if(_calModoCopia) return _aplicarSemanaInterna();
+  _aplicandoSemana = true;
+  try{ await _aplicarSemanaInterna(); }
+  finally{ _aplicandoSemana = false; }
+  if(_semanaEnCola){
+    const sig = _semanaEnCola; _semanaEnCola = null;
+    _calLunesSel = sig;
+    return aplicarSemana();
+  }
+}
+async function _aplicarSemanaInterna(){
   if(!_calLunesSel){ toast('Selecciona un día'); return; }
+  const _selSemana = new Date(_calLunesSel);
   if(_calModoCopia === 'semana'){
     _copySemanaDestLunes = new Date(_calLunesSel);
     const modoBak = _calModoCopia;
@@ -232,7 +249,7 @@ async function aplicarSemana(){
       clearTimeout(_autoSaveTimer);
       const _env = JSON.parse(JSON.stringify({
         data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
-        primerEquipoJugadores, notas: window._notasData||{}, origen, historicoJugador
+        primerEquipoJugadores, notas: window._notasData||{}, origen, historicoJugador, rivales: window.rivales||{}
       }));
       const rF = await window.fbGuardarSemanaArchivada(_semanaKeyActual, _env);
       if(rF && rF.ok){
@@ -246,7 +263,7 @@ async function aplicarSemana(){
   setTimeout(()=>{ window._cambiandoSemana = false; }, 15000); // seguro: nunca se queda bloqueado
   const _keyAnteriorSemana = _semanaKeyActual;
   guardarFotoSemanaActual();
-  FECHAS = calcFechasSemana(_calLunesSel);
+  FECHAS = calcFechasSemana(_selSemana);
   toast('📅 Cargando semana…');
   // cargarFotoSemana() es async (puede ir a buscar la semana archivada a Firebase si no
   // está en caché) — hay que ESPERARLA de verdad antes de seguir, si no, se sigue
@@ -665,7 +682,35 @@ function capturarLista(eq, diaKey, zonas, eqData){
   _exportarImagen(cv, eq, diaKey, fecha, isIOS);
 }
 
+// Vista semana en sábado/domingo: L–V son días YA PASADOS. Aviso fijo para no preparar
+// "el lunes" en el lunes que ya pasó (lo que se metía ahí no aparecía el lunes siguiente).
+function _avisoFinDeSemana(){
+  const grid = document.getElementById('grid');
+  let el = document.getElementById('aviso-finde');
+  const dw = new Date().getDay();
+  let oculto = false; try{ oculto = sessionStorage.getItem('rm_finde_x') === '1'; }catch(e){}
+  const mostrar = grid && vistaActual === 'semana' && (dw===6 || dw===0) && !oculto
+    && typeof esSemanaActualDeVerdad === 'function' && esSemanaActualDeVerdad() && typeof window.irASemanaLunes === 'function';
+  if(!mostrar){ if(el) el.remove(); return; }
+  if(el) return;
+  el = document.createElement('div');
+  el.id = 'aviso-finde';
+  el.style.cssText = 'margin:6px 12px;padding:8px 12px;border-radius:10px;background:#fef3c7;color:#78350f;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
+  const t = document.createElement('span'); t.style.flex = '1';
+  t.textContent = '📅 Es fin de semana: de lunes a viernes ves días que YA HAN PASADO.';
+  const b = document.createElement('button');
+  b.textContent = 'Preparar la semana que viene →';
+  b.style.cssText = 'border:none;border-radius:8px;padding:6px 10px;font-weight:700;background:#f59e0b;color:#1a1d23;cursor:pointer;';
+  b.onclick = ()=>{ const h = new Date(); window.irASemanaLunes(new Date(h.getFullYear(), h.getMonth(), h.getDate() + (h.getDay()===0 ? 1 : 2))); };
+  const x = document.createElement('button');
+  x.textContent = '✕'; x.title = 'Ocultar';
+  x.style.cssText = 'border:none;background:transparent;color:#78350f;font-size:15px;cursor:pointer;';
+  x.onclick = ()=>{ try{ sessionStorage.setItem('rm_finde_x','1'); }catch(e){} el.remove(); };
+  el.append(t, b, x);
+  grid.parentNode.insertBefore(el, grid);
+}
 function renderCards(){
+  _avisoFinDeSemana();
   const scrollYPrevio = window.scrollY;
   const scrollXPrevio = window.scrollX;
 
