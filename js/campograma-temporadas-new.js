@@ -124,6 +124,8 @@ function autoGuardar(){
     try{
       const _saltarFreno = window._saltarFrenoGuardado;
       window._saltarFrenoGuardado = false; // se consume una sola vez
+      const _sinConteo = window._sinConteoServidor;
+      window._sinConteoServidor = false;
       // ── FRENO DE EMERGENCIA (memoria local de esta pestaña) ──
       if(!_saltarFreno && typeof hayQueFrenarGuardado === 'function' && hayQueFrenarGuardado()){
         if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
@@ -152,7 +154,7 @@ function autoGuardar(){
       // servidor tiene bastantes MÁS jugadores que los que esta pestaña va a guardar,
       // parar y avisar en vez de pisarlos.
       const totalASalvar = EQUIPOS.reduce((acc,eq)=>acc+(plantillas[eq]||[]).length, 0);
-      if(!_saltarFreno && typeof window.fbContarJugadoresServidor === 'function' && totalASalvar >= 0){
+      if(!_saltarFreno && !_sinConteo && typeof window.fbContarJugadoresServidor === 'function' && totalASalvar >= 0){
         const chk = await window.fbContarJugadoresServidor();
         if(chk && chk.ok && chk.total > 5 && totalASalvar < chk.total * 0.5){
           if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
@@ -197,7 +199,7 @@ function autoGuardar(){
             if(window._semanasSucias) window._semanasSucias.delete(_keyGuardada);
           } else {
             mostrarAvisoGuardadoFallido();
-            if(_keyGuardada === _semanaKeyActual) _programarReintentoGuardado();
+            _programarReintentoGuardado();
           }
         });
         return;
@@ -271,21 +273,51 @@ function intentarGuardarConReintentos(sesion, payload, miVersion, intento){
 var _reintentoGuardadoTimer = null;
 function _programarReintentoGuardado(){
   window._hayGuardadoPendiente = true;
+  window._reintentoGuardadoActivo = true;
   clearTimeout(_reintentoGuardadoTimer);
-  _reintentoGuardadoTimer = setTimeout(()=>{ if(window._hayGuardadoPendiente) autoGuardar(); }, 10000);
+  _reintentoGuardadoTimer = setTimeout(_reintentarGuardado, 10000);
+}
+// Semanas que no se ven ahora (pasadas/futuras) con cambios sin subir: subirlas a su documento
+async function _subirSemanasPendientes(){
+  const s = window._semanasSucias;
+  if(!s || !s.size || typeof window.fbGuardarSemanaArchivada !== 'function') return true;
+  let ok = true;
+  for(const k of Array.from(s)){
+    if(k === _semanaKeyActual || k === claveSemanaHoy()) continue; // la que se ve la guarda autoGuardar; la de hoy va en principal
+    const foto = _semanasGuardadas[k];
+    if(!foto){ s.delete(k); continue; }
+    const r = await window.fbGuardarSemanaArchivada(k, foto);
+    if(r && r.ok) s.delete(k); else ok = false;
+  }
+  return ok;
+}
+async function _reintentarGuardado(){
+  clearTimeout(_reintentoGuardadoTimer);
+  const ok = await _subirSemanasPendientes();
+  if(window._hayGuardadoPendiente) autoGuardar();
+  if(!ok) _programarReintentoGuardado();
+  else { window._reintentoGuardadoActivo = false; if(!window._hayGuardadoPendiente) ocultarAvisoGuardadoFallido(); }
 }
 window.addEventListener('online', ()=>{
-  if(window._hayGuardadoPendiente){ clearTimeout(_reintentoGuardadoTimer); autoGuardar(); }
+  if(window._hayGuardadoPendiente || window._reintentoGuardadoActivo) _reintentarGuardado();
 });
 // Al salir de la app/pestaña (o bloquear el móvil): guardar YA lo pendiente, sin esperar 1,5 s
 function guardarYaSiPendiente(){
   if(!window._hayGuardadoPendiente || window._cambiandoSemana || !window._tareaGuardado) return;
   clearTimeout(_autoSaveTimer);
+  window._sinConteoServidor = true;
   window._tareaGuardado();
 }
 window.guardarYaSiPendiente = guardarYaSiPendiente;
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden') guardarYaSiPendiente(); });
 window.addEventListener('pagehide', guardarYaSiPendiente);
+// Cerrar la pestaña con un cambio aún sin subir: el navegador pregunta "¿Salir?" y,
+// mientras, el guardado ya está en marcha (si no, ese último cambio se perdía)
+window.addEventListener('beforeunload', e=>{
+  if(!window._hayGuardadoPendiente && !window._reintentoGuardadoActivo) return;
+  guardarYaSiPendiente();
+  e.preventDefault(); e.returnValue = '';
+});
 // Aviso persistente (no desaparece solo) de que el último guardado ha fallado del
 // todo tras varios reintentos — se queda fijo arriba hasta que se resuelva.
 function mostrarAvisoGuardadoFallido(){

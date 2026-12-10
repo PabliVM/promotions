@@ -571,6 +571,58 @@ const PRUEBAS = {
     check('semana anterior intacta (los dos)', s.data.VIERNES.CASTILLA.campo.includes('A') && s.data.VIERNES['JUVENIL B'].campo.includes('J1') && !s.data.LUNES.CASTILLA.campo.includes('C'));
     await p.cerrar();
   },
+  async 'Auditoría 2: sin conexión en una semana futura y luego otra'(b){
+    const off = p => p.evaluate(() => { window.__rt = window._db.runTransaction; window._db.runTransaction = async () => { throw new Error('unavailable'); }; });
+    const on = p => p.evaluate(() => { if(window.__rt) window._db.runTransaction = window.__rt; window.dispatchEvent(new Event('online')); });
+    semilla('2026-12-07');
+    const p = await abrir(b, '2026-12-10T10:00');
+    await irA(p, 2026, 12, 21); await esperarGuardado(p);
+    await off(p); await ponerCampo(p, 'JUEVES', 'A'); await esperarGuardado(p);
+    await irA(p, 2026, 12, 28); await ponerCampo(p, 'LUNES', 'B'); await esperarGuardado(p);
+    await on(p); await p.waitForTimeout(12000);
+    await p.cerrar();
+    const w = STORE['semanas/2026-12-21'], w2 = STORE['semanas/2026-12-28'];
+    check('semana del 28 guardada', w2 && w2.data.LUNES.CASTILLA.campo.includes('B'));
+    check('semana del 21 (24-dic) guardada', w && w.data.JUEVES.CASTILLA.campo.includes('A'), w && w.data.JUEVES.CASTILLA.campo);
+  },
+  async 'Auditoría 2: pestaña sin conexión durante el cambio de semana no pisa al otro'(b){
+    const off = p => p.evaluate(() => { window.__rt = window._db.runTransaction; window._db.runTransaction = async () => { throw new Error('unavailable'); }; });
+    const on = p => p.evaluate(() => { if(window.__rt) window._db.runTransaction = window.__rt; window.dispatchEvent(new Event('online')); });
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-12T10:00', 'a@test.com');
+    await irA(pa, 2026, 12, 14); await ponerCampo(pa, 'LUNES', 'C'); await esperarGuardado(pa);
+    await off(pa); await ponerCampo(pa, 'MARTES', 'D'); await pa.waitForTimeout(3000);
+    await pa.evaluate(() => { window.__off += 2 * 86400000; window.dispatchEvent(new Event('focus')); });
+    const pb = await abrir(b, '2026-12-14T10:00', 'b@test.com');
+    await editar(pb, function(){ data.LUNES['JUVENIL B'].campo.push('J1'); }); await esperarGuardado(pb);
+    await pb.cerrar();
+    await on(pa); await pa.waitForTimeout(5000); await pa.cerrar();
+    const pc = await abrir(b, '2026-12-14T12:00', 'b@test.com'); const s = await est(pc);
+    check('lo del otro (J1) se conserva', s.data.LUNES['JUVENIL B'].campo.includes('J1'), s.data.LUNES['JUVENIL B'].campo);
+    check('lo hecho sin conexión (D) se conserva', campo(s, 'MARTES').includes('D'));
+    check('lo preparado (C) se conserva', campo(s, 'LUNES').includes('C'));
+    await pc.cerrar();
+  },
+  async 'Auditoría 2: rival puesto antes de esta versión sigue saliendo'(b){
+    semilla('2026-12-07');
+    STORE['sesiones/principal'].rivales = { LUNES: { CASTILLA: 'GETAFE' } };
+    STORE['semanas/2026-12-14'] = { data: {}, pos: {}, _ts: { __ts: 2 } };
+    const p = await abrir(b, '2026-12-14T09:00');
+    const r = await p.evaluate(() => rivales.LUNES && rivales.LUNES.CASTILLA);
+    check('el lunes 14 sigue con GETAFE', r === 'GETAFE', r);
+    await p.cerrar();
+  },
+  async 'Auditoría 2: arranque sin poder leer nada no crea datos vacíos'(b){
+    semilla('2026-12-07');
+    STORE['sesiones/principal'].data = { 'MIÉRCOLES': { CASTILLA: { campo: ['A'] } } };
+    const flaky = `(()=>{ let f; const t0 = Date.now(); Object.defineProperty(window,'fbCargarSesion',{configurable:true, set(v){f=v;}, get(){ return async (...a)=>{ if(Date.now() - t0 < 5000) return {ok:false, reason:'error', message:'unavailable'}; return f(...a); }; }}); })();`;
+    const p = await abrir(b, '2026-12-09T10:00', 'a@test.com', flaky);
+    await p.waitForFunction(() => !document.getElementById('aviso-carga-semana'), null, { timeout: 30000 });
+    await p.waitForTimeout(2500);
+    check('carga los datos reales al volver la conexión', campo(await est(p), 'MIÉRCOLES').includes('A'));
+    check('no los ha pisado', JSON.stringify(STORE['sesiones/principal'].data).includes('"A"'));
+    await p.cerrar();
+  },
 };
 
 (async () => {

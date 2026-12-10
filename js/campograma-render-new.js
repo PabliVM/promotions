@@ -256,8 +256,8 @@ async function _aplicarSemanaInterna(){
         window._hayGuardadoPendiente = false;
         if(rF.remotos && typeof aplicarFusionLocal === 'function') aplicarFusionLocal(rF.fusion, _env);
         if(window._semanasSucias) window._semanasSucias.delete(_semanaKeyActual);
-      }
-    }catch(eF){ console.warn('Volcado previo al cambio de semana falló:', eF); }
+      } else if(typeof _programarReintentoGuardado === 'function') _programarReintentoGuardado();
+    }catch(eF){ console.warn('Volcado previo al cambio de semana falló:', eF); if(typeof _programarReintentoGuardado === 'function') _programarReintentoGuardado(); }
   }
   window._cambiandoSemana = true; // mientras dura el cambio, ningún autoguardado puede escribir
   setTimeout(()=>{ window._cambiandoSemana = false; }, 15000); // seguro: nunca se queda bloqueado
@@ -885,6 +885,7 @@ window.aplicarSemana = aplicarSemana;
 window.irASemanaLunes = async function(fecha){
   _calLunesSel = new Date(fecha);
   await aplicarSemana();
+  while(_aplicandoSemana || _semanaEnCola) await new Promise(r=>setTimeout(r, 100));
 };
 window.renderEqs = renderEqs;
 window.renderCopyBar = renderCopyBar;

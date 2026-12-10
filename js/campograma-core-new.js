@@ -141,7 +141,8 @@ async function cargarFotoSemana(key){
   modoPartido = foto.modoPartido; modoDescanso = foto.modoDescanso; tipoPartido = foto.tipoPartido;
   primerEquipoJugadores = foto.primerEquipoJugadores || {};
   window._notasData = foto.notas || {};
-  window.rivales = foto.rivales || {};
+  // Semanas guardadas antes de tener rival por semana: usar el rival de antes (era uno para todas)
+  window.rivales = foto.rivales || (key >= _keyHoy ? JSON.parse(JSON.stringify(window._rivalesAntiguos || {})) : {});
   if(foto.origen) origen = foto.origen;
   historicoJugador = foto.historicoJugador || {};
   if(window._baseDesdeLocalTrasCargar){ window._baseDesdeLocalTrasCargar = false; fijarBaseDesdeLocal(); }
@@ -2338,7 +2339,7 @@ function _avisoCargaSemana(mostrar){
   el = document.createElement('div');
   el.id = 'aviso-carga-semana';
   el.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(15,23,42,.75);color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font-family:\'Segoe UI\',sans-serif;font-size:15px;font-weight:700;';
-  el.textContent = '⏳ Sin conexión: no se puede cargar la semana nueva. Reintentando… (no se ha perdido nada)';
+  el.textContent = '⏳ Sin conexión: no se pueden cargar los datos. Reintentando… (no se ha perdido nada)';
   document.body.appendChild(el);
 }
 async function arrancarDesdeFirebase(){
@@ -2362,7 +2363,13 @@ async function arrancarDesdeFirebase(){
         window.addEventListener('firebase-ready',()=>res(),{once:true});
       });
     }
-    const res = await window.fbCargarSesion('principal');
+    let res = await window.fbCargarSesion('principal');
+    // Error de conexión (no "no existe"): no arrancar vacío ni crear nada encima; reintentar
+    for(let _i=0; res && !res.ok && res.reason === 'error'; _i++){
+      _avisoCargaSemana(true); window._cambiandoSemana = true;
+      await new Promise(r=>setTimeout(r, Math.min(1500 * (_i + 1), 10000)));
+      res = await window.fbCargarSesion('principal');
+    }
     if(res.ok && res.data && res.data.plantillas){
       const payload = res.data;
       if(payload.data        && typeof payload.data==='object')        data        = payload.data;
@@ -2387,6 +2394,7 @@ async function arrancarDesdeFirebase(){
       if(payload.notas       && typeof payload.notas==='object')       window._notasData = payload.notas;
       // Rival de cada día: también es de su semana (antes era uno para todas)
       if(payload.rivales     && typeof payload.rivales==='object')     window.rivales = payload.rivales;
+      window._rivalesAntiguos = JSON.parse(JSON.stringify(window.rivales || {}));
       if(payload.ultimaSemanaKey && payload.ultimaSemanaKey !== _semanaKeyActual){
         const _kAnt = payload.ultimaSemanaKey;
         const _fotoAnt = JSON.parse(JSON.stringify({
@@ -2526,6 +2534,7 @@ async function arrancarDesdeFirebase(){
       fijarTotalJugadoresConocido();
       hacerBackupDiarioSiHaceFalta();
     } else {
+      if(document.getElementById('aviso-carga-semana')){ window._cambiandoSemana = false; _avisoCargaSemana(false); }
       _fbSesionActiva = 'principal';
       try{
         const snap = await db.collection('campograma').doc('plantillas').get();
@@ -2572,7 +2581,7 @@ arrancarDesdeFirebase();
   function _revisarCambioSemana(){
     if(document.visibilityState === 'hidden') return;
     if(_keyLunesHoy() === _keyAlCargar) return;
-    if(window._hayGuardadoPendiente || window._cambiandoSemana){ setTimeout(_revisarCambioSemana, 2000); return; }
+    if(window._hayGuardadoPendiente || window._cambiandoSemana || window._reintentoGuardadoActivo){ setTimeout(_revisarCambioSemana, 2000); return; }
     location.reload();
   }
   document.addEventListener('visibilitychange', _revisarCambioSemana);

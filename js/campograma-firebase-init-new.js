@@ -418,7 +418,15 @@ try {
       await db.runTransaction(async tx=>{
         const snap = await tx.get(_ref);
         const server = snap.exists ? _reconstruirDesdePorEq(snap.data()) : null;
-        const r = _fusionarTrozos(_bases[nombre], local, server);
+        // La semana cambió con la app abierta (p. ej. preparada el sábado y guardada el lunes):
+        // la base de esa semana es la de su documento semanas/{key}, no la de principal de
+        // la semana anterior (si no, se pisaba lo que el otro usuario ya había metido).
+        let b = _bases[nombre];
+        if(b && server && local.ultimaSemanaKey && server.ultimaSemanaKey === local.ultimaSemanaKey
+           && b.ultimaSemanaKey !== local.ultimaSemanaKey && _bases['semana:'+local.ultimaSemanaKey]){
+          b = Object.assign({}, b, _clon(_bases['semana:'+local.ultimaSemanaKey]), { ultimaSemanaKey: local.ultimaSemanaKey });
+        }
+        const r = _fusionarTrozos(b, local, server);
         fusion = r.out; remotos = r.remotos;
         const cleanF = _aplicarFechaAClaves(JSON.parse(JSON.stringify(fusion)));
         tx.set(_ref, { ...cleanF, _nombre: nombre, _ts: firebase.firestore.FieldValue.serverTimestamp() },
@@ -427,7 +435,7 @@ try {
         // aparte y una escritura lenta de otro dispositivo podía llegar tarde y pisarlo)
         fotoAct = null;
         const kAct = fusion.ultimaSemanaKey;
-        if(kAct && sucias2 && sucias2.has(kAct)){
+        if(nombre === 'principal' && kAct && sucias2 && sucias2.has(kAct)){ // las copias (Auto/manual) no tocan semanas/
           fotoAct = {};
           _CAMPOS_FOTO.forEach(c=>{ if(c in fusion) fotoAct[c] = fusion[c]; });
           const fa = JSON.parse(JSON.stringify(fotoAct));
