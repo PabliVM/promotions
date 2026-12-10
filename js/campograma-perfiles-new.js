@@ -302,11 +302,16 @@
       const add = document.createElement('div');
       add.style.cssText = 'display:flex;gap:6px;margin:10px 0 14px;';
       const inp = document.createElement('input');
-      inp.type = 'email'; inp.placeholder = 'email@ejemplo.com';
+      inp.type = 'text'; inp.placeholder = 'Uno o varios emails (pega la lista)';
       inp.style.cssText = 'flex:1;padding:8px 10px;border:1.5px solid #dfe1e6;border-radius:8px;font-size:13px;';
       const bAdd = document.createElement('button'); bAdd.textContent = '+ Añadir';
       bAdd.style.cssText = 'border:none;border-radius:8px;padding:8px 12px;background:#e2e8f0;font-weight:700;cursor:pointer;';
-      bAdd.onclick = ()=>{ const e = inp.value.trim().toLowerCase(); if(e && !edit[e]){ edit[e] = []; pintar(); } };
+      // Admite varios emails pegados de golpe (separados por comas, espacios o líneas)
+      bAdd.onclick = ()=>{
+        const nuevos = inp.value.toLowerCase().split(/[\s,;]+/).filter(e=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
+        nuevos.forEach(e=>{ if(!edit[e]) edit[e] = []; });
+        if(nuevos.length) pintar(); else toast('Escribe uno o varios emails válidos');
+      };
       add.appendChild(inp); add.appendChild(bAdd); box.appendChild(add);
       const pie = document.createElement('div'); pie.style.cssText = 'display:flex;gap:8px;';
       const bC = document.createElement('button'); bC.textContent = 'Cancelar';
