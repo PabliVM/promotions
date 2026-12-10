@@ -250,8 +250,9 @@ const PRUEBAS = {
     const txt = await pa.evaluate(() => document.body.innerText);
     check('aparece el otro usuario', /c@test\.com/.test(txt));
     // guardar perfiles no borra la lista de usuarios
-    await pa.evaluate(() => [...document.querySelectorAll('button')].find(x => x.textContent === 'Guardar').click());
+    await pa.evaluate(() => [...document.querySelectorAll('button')].filter(x => x.textContent === 'Guardar').pop().click());
     await pa.waitForTimeout(500);
+    check('los perfiles se guardan', !!(STORE['config/perfiles'] || {}).perfiles, STORE['config/perfiles']);
     check('la lista de usuarios se conserva', ((STORE['config/perfiles'] || {}).usuarios || []).includes('c@test.com'), STORE['config/perfiles']);
     await pa.cerrar(); await pb.cerrar();
   },
