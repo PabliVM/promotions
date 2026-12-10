@@ -219,6 +219,7 @@ const PRUEBAS = {
     await pb.waitForTimeout(500);
     const t = await banner(pb);
     check('B ve el aviso de A', /a está editando CASTILLA, RMC, JUVENIL A/.test(t), t);
+    await pb.evaluate(() => [...document.querySelectorAll('.filtro-eq-btn')].find(x => x.textContent === 'VER TODOS').click());
     const bloqueado = await pb.evaluate(() => {
       const el = document.querySelector('[data-eq-card="CASTILLA"]');
       const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
@@ -255,6 +256,37 @@ const PRUEBAS = {
     check('los perfiles se guardan', !!(STORE['config/perfiles'] || {}).perfiles, STORE['config/perfiles']);
     check('la lista de usuarios se conserva', ((STORE['config/perfiles'] || {}).usuarios || []).includes('c@test.com'), STORE['config/perfiles']);
     await pa.cerrar(); await pb.cerrar();
+  },
+  async 'Vista por perfil: cada uno ve sus equipos (y puede ver todos)'(b){
+    semilla('2026-12-07', true);
+    const p = await abrir(b, '2026-12-09T10:00', 'b@test.com');
+    await p.waitForTimeout(500);
+    const filtro = () => p.evaluate(() => [..._filtroEqsActivos].sort().join(','));
+    check('al entrar ve solo los suyos', (await filtro()) === 'CADETE A,JUVENIL B,JUVENIL C', await filtro());
+    await p.evaluate(() => [...document.querySelectorAll('.filtro-eq-btn')].find(x => x.textContent === 'VER TODOS').click());
+    check('VER TODOS muestra los 6', (await filtro()).split(',').length === 6, await filtro());
+    await p.evaluate(() => [...document.querySelectorAll('.filtro-eq-btn')].find(x => x.textContent === 'MIS EQ.').click());
+    check('MIS EQ. vuelve a los suyos', (await filtro()) === 'CADETE A,JUVENIL B,JUVENIL C', await filtro());
+    check('sin errores JS', !p.errores.length, p.errores);
+    await p.cerrar();
+    const q = await abrir(b, '2026-12-09T10:00', 'x@test.com'); // sin perfil: todo como siempre
+    check('sin perfil ve todos', (await q.evaluate(() => _filtroEqsActivos.size)) === 6);
+    await q.cerrar();
+  },
+  async 'Sin equipos asignados: no bloquea a nadie'(b){
+    semilla('2026-12-07', true);
+    const pz = await abrir(b, '2026-12-09T10:00', 'z@test.com');
+    const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    check('el de los equipos edita', await puede(pa, 'CASTILLA'));
+    check('el sin equipos no bloquea', !(await puede(pz, 'CASTILLA')));
+    await pz.evaluate(() => { const el = document.querySelector('[data-eq-card="JUVENIL B"]');
+      (el.querySelector('*') || el).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
+    await pz.waitForTimeout(300);
+    await pz.evaluate(() => [...document.querySelectorAll('#bloqueo-banner button')].find(x => /Editar igualmente/.test(x.textContent)).click());
+    await pz.waitForTimeout(800);
+    check('puede editar lo libre si lo pide', await puede(pz, 'JUVENIL B'));
+    check('sin errores JS', !pz.errores.length && !pa.errores.length, pz.errores.concat(pa.errores));
+    await pa.cerrar(); await pz.cerrar();
   },
   async 'Cerrar sesión o la página libera los equipos para el otro'(b){
     semilla('2026-12-07', false);

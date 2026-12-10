@@ -71,6 +71,21 @@ function renderFiltrosSemana(){
     if(vistaActual==='semana') requestAnimationFrame(()=>igualarZonasSemana(document.getElementById('grid')));
   };
   eqsRow.appendChild(btnJbJc);
+  // Acceso rápido a "mis equipos" (los del perfil) ↔ todos
+  const mios = typeof window.misEquiposPerfil === 'function' ? window.misEquiposPerfil() : null;
+  if(mios){
+    const soloMios = _filtroEqsActivos.size===mios.length && mios.every(e=>_filtroEqsActivos.has(e));
+    const btnMios = mk('button','filtro-eq-btn'+(soloMios?' activo':''));
+    btnMios.textContent = soloMios ? 'VER TODOS' : 'MIS EQ.';
+    btnMios.title = soloMios ? 'Ver todos los equipos' : 'Ver solo mis equipos';
+    btnMios.onclick=()=>{
+      _filtroEqsActivos = soloMios ? new Set(EQUIPOS) : new Set(mios);
+      renderFiltrosSemana();
+      renderCards();
+      if(vistaActual==='semana') requestAnimationFrame(()=>igualarZonasSemana(document.getElementById('grid')));
+    };
+    eqsRow.appendChild(btnMios);
+  }
 }
 
 function renderCardsSemana(grid){

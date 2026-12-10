@@ -35,9 +35,30 @@
   const nombreCorto = e => (e || 'otro dispositivo').split('@')[0];
   function equiposDePerfil(email){
     const p = perfiles[(email || miEmail())];
-    return (Array.isArray(p) && p.length) ? p.filter(e=>EQUIPOS.includes(e)) : EQUIPOS.slice();
+    if(Array.isArray(p) && p.length) return p.filter(e=>EQUIPOS.includes(e));
+    // Sin equipos asignados pero otros sí tienen: no bloquea nada (toma solo lo que toque, con "Editar igualmente")
+    const hayAsignados = Object.values(perfiles).some(x=>Array.isArray(x) && x.length);
+    return hayAsignados ? [] : EQUIPOS.slice();
   }
   const deseados = ()=> Array.from(new Set(equiposDePerfil().concat(extras)));
+  // Equipos de mi perfil, o null si no tengo perfil (= todos)
+  window.misEquiposPerfil = function(){
+    const p = perfiles[miEmail()];
+    return (Array.isArray(p) && p.length && p.length < EQUIPOS.length) ? p.filter(e=>EQUIPOS.includes(e)) : null;
+  };
+  // "Mi página": mostrar solo mis equipos (los demás siguen a un toque en los filtros)
+  window.aplicarVistaPerfil = function(){
+    const mios = window.misEquiposPerfil();
+    if(!mios) return;
+    if(typeof _filtroEqsActivos !== 'undefined') _filtroEqsActivos = new Set(mios);
+    if(typeof eqsMultiSel !== 'undefined') eqsMultiSel = new Set(mios);
+    if(typeof renderFiltrosSemana === 'function') renderFiltrosSemana();
+    if(typeof renderMultiEqBar === 'function') renderMultiEqBar();
+    if(typeof renderCards === 'function') renderCards();
+    if(typeof vistaActual !== 'undefined' && vistaActual === 'semana' && typeof igualarZonasSemana === 'function')
+      requestAnimationFrame(()=>igualarZonasSemana(document.getElementById('grid')));
+  };
+  let vistaPerfilAplicada = false;
   const lockVivo = l => !!l && !!l.owner && (Date.now() - (l.ts||0)) <= TTL;
 
   // ¿Puede este dispositivo editar ese equipo? Antes de cargar los bloqueos (o sin
@@ -247,6 +268,7 @@
     const rp = await window.fbCargarPerfiles();
     perfiles = (rp && rp.perfiles) || {};
     ultimaActividad = Date.now();
+    if(!vistaPerfilAplicada){ vistaPerfilAplicada = true; window.aplicarVistaPerfil(); }
     if(miEmail() && window.fbRegistrarUsuario && !((rp && rp.usuarios) || []).includes(miEmail())) window.fbRegistrarUsuario(miEmail());
     if(!escuchando){
       escuchando = true;
@@ -344,6 +366,7 @@
         const sobran = EQUIPOS.filter(eq=>!quiero.includes(eq) && locks[eq] && locks[eq].owner === miId);
         if(sobran.length) await window.fbSoltarEquipos(miId, sobran);
         await tomar(quiero, false);
+        window.aplicarVistaPerfil();
         ov.remove();
         toast('✅ Perfiles guardados');
       };
