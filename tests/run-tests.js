@@ -7,7 +7,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const MOCK = fs.readFileSync(path.join(__dirname, 'mock-firebase.js'), 'utf8');
-const PLANTILLA = { CASTILLA: ['A','B','C','D','E','F'], 'JUVENIL B': ['J1','J2','J3'] };
+const PLANTILLA = { CASTILLA: ['A','B','C','D','E','F','Z','R1','R2','R3','L1','S14','S14d','S21','S21d','S28','S28d','S04','S04d'], RMC: ['uso'], 'JUVENIL B': ['J1','J2','J3','V1','V2'], '1ER EQUIPO': ['P1'] };
 const PERFILES = { 'a@test.com': ['CASTILLA','RMC','JUVENIL A'], 'b@test.com': ['JUVENIL B','JUVENIL C','CADETE A'] };
 
 const STORE = {};
@@ -317,6 +317,119 @@ const PRUEBAS = {
     check('libera sus equipos', !Object.values(locks).some(l => l && l.owner === id), locks);
     check('cierra sesión y recarga', recargas > 0);
     await pa.cerrar();
+  },
+  // ───────── SEMANAS FUTURAS: lo que se mete con antelación tiene que seguir ahí siempre ─────────
+  async 'Futuro: 24-dic preparado 2 semanas antes, comprobado día a día hasta enero'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await irA(p, 2026, 12, 21);
+    await editar(p, function(){ const d = data.JUEVES; d.CASTILLA.campo.push('A','B'); d.CASTILLA.lesionados.push('C');
+      d['JUVENIL B'].campo.push('J1'); primerEquipoJugadores.JUEVES = ['P1']; window._notasData = { nota: 'partido 24' }; });
+    await esperarGuardado(p); await p.cerrar();
+    const bien = s => s.key === '2026-12-21' && campo(s,'JUEVES').join() === 'A,B' && s.data.JUEVES.CASTILLA.lesionados.includes('C') &&
+      s.data.JUEVES['JUVENIL B'].campo.includes('J1') && (s.primer.JUEVES||[]).includes('P1') && s.notas && s.notas.nota === 'partido 24';
+    let malos = [];
+    for(let d = new Date(2026, 11, 10); d <= new Date(2027, 0, 8); d.setDate(d.getDate() + 1)){
+      const f = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+      p = await abrir(b, f + 'T10:00');
+      const hoy = await p.evaluate(() => dia);
+      await editar(p, function(){ data[a].RMC.campo.push('uso'); }, hoy); // uso normal ese día
+      await esperarGuardado(p);
+      await irA(p, 2026, 12, 21);
+      const s = await est(p);
+      if(!bien(s)) malos.push(f + ' → ' + JSON.stringify({ key: s.key, campo: campo(s,'JUEVES'), primer: s.primer.JUEVES, notas: s.notas }));
+      if(p.errores.length) malos.push(f + ' errores: ' + p.errores.join(' | '));
+      await p.cerrar();
+    }
+    check('intacto los 30 días (10-dic → 8-ene)', !malos.length, malos.slice(0, 5));
+    p = await abrir(b, '2026-12-24T09:00');
+    const s = await est(p);
+    check('el mismo 24-dic se abre directamente con la alineación', bien(s) && s.dia === 'JUEVES', { key: s.key, dia: s.dia, campo: campo(s,'JUEVES') });
+    await p.cerrar();
+  },
+  async 'Futuro: +1, +2, +3 y +4 semanas (cruzando el año) a la vez'(b){
+    semilla('2026-12-07');
+    const SEMS = [[2026,12,14,'S14'],[2026,12,21,'S21'],[2026,12,28,'S28'],[2027,1,4,'S04']];
+    let p = await abrir(b, '2026-12-09T10:00');
+    for(const [y,m,d,mk] of SEMS){ await irA(p, y, m, d); await ponerCampo(p, 'MARTES', mk); await ponerCampo(p, 'DOMINGO', mk + 'd'); }
+    await esperarGuardado(p); await p.cerrar();
+    for(const hoy of ['2026-12-09','2026-12-13','2026-12-14','2026-12-20','2026-12-21','2026-12-27','2026-12-28','2027-01-01','2027-01-04','2027-01-11','2027-02-01']){
+      p = await abrir(b, hoy + 'T10:00');
+      const malos = [];
+      for(const [y,m,d,mk] of SEMS){
+        await irA(p, y, m, d); const s = await est(p);
+        if(campo(s,'MARTES').join() !== mk || campo(s,'DOMINGO').join() !== mk + 'd') malos.push(mk + ':' + campo(s,'MARTES') + '/' + campo(s,'DOMINGO'));
+      }
+      check('abriendo el ' + hoy + ': las 4 semanas intactas', !malos.length && !p.errores.length, malos.concat(p.errores));
+      await p.cerrar();
+    }
+  },
+  async 'Futuro: editar varias semanas sin esperar y cerrar enseguida'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await irA(p, 2026, 12, 21); await ponerCampo(p, 'JUEVES', 'R1');
+    await irA(p, 2026, 12, 28); await ponerCampo(p, 'LUNES', 'R2');
+    await irA(p, 2026, 12, 7);  await ponerCampo(p, 'MIÉRCOLES', 'R3');
+    await p.waitForTimeout(1600); await p.cerrar();
+    p = await abrir(b, '2026-12-24T10:00');
+    let s = await est(p);
+    check('24-dic con R1', campo(s,'JUEVES').includes('R1'), campo(s,'JUEVES'));
+    await irA(p, 2026, 12, 28); check('28-dic con R2', campo(await est(p),'LUNES').includes('R2'));
+    await irA(p, 2026, 12, 7);  check('semana actual con R3', campo(await est(p),'MIÉRCOLES').includes('R3'));
+    await p.cerrar();
+  },
+  async 'Futuro: cambiar de idea (quitar y poner) no resucita lo borrado'(b){
+    semilla('2026-12-07');
+    let p = await abrir(b, '2026-12-09T10:00');
+    await irA(p, 2026, 12, 21); await ponerCampo(p, 'JUEVES', 'A'); await ponerCampo(p, 'JUEVES', 'B');
+    await esperarGuardado(p); await p.cerrar();
+    p = await abrir(b, '2026-12-15T10:00');
+    await irA(p, 2026, 12, 21);
+    await editar(p, function(){ data.JUEVES.CASTILLA.campo = data.JUEVES.CASTILLA.campo.filter(x => x !== 'A'); data.JUEVES.CASTILLA.campo.push('Z'); });
+    await esperarGuardado(p); await p.cerrar();
+    for(const hoy of ['2026-12-18','2026-12-24','2027-01-04']){
+      p = await abrir(b, hoy + 'T10:00'); await irA(p, 2026, 12, 21);
+      const c = campo(await est(p), 'JUEVES');
+      check(hoy + ': queda B,Z (sin A)', c.join() === 'B,Z', c); await p.cerrar();
+    }
+  },
+  async 'Futuro: dos usuarios preparan la misma semana a la vez'(b){
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    const pb = await abrir(b, '2026-12-09T10:00', 'b@test.com');
+    await irA(pa, 2026, 12, 21); await irA(pb, 2026, 12, 21);
+    await editar(pa, function(){ data.JUEVES.CASTILLA.campo.push('A'); });
+    await editar(pb, function(){ data.JUEVES['JUVENIL B'].campo.push('J1'); });
+    await esperarGuardado(pa); await esperarGuardado(pb);
+    await editar(pa, function(){ data.VIERNES.CASTILLA.campo.push('B'); });
+    await editar(pb, function(){ data.VIERNES['JUVENIL B'].campo.push('J2'); });
+    await esperarGuardado(pa); await esperarGuardado(pb);
+    await pa.cerrar(); await pb.cerrar();
+    for(const hoy of ['2026-12-21','2026-12-24']){
+      for(const em of ['a@test.com','b@test.com']){
+        const p = await abrir(b, hoy + 'T10:00', em); const s = await est(p);
+        const ok4 = s.data.JUEVES.CASTILLA.campo.includes('A') && s.data.JUEVES['JUVENIL B'].campo.includes('J1') &&
+                    s.data.VIERNES.CASTILLA.campo.includes('B') && s.data.VIERNES['JUVENIL B'].campo.includes('J2');
+        check(hoy + ' (' + em[0] + '): lo de los dos', ok4, { J: s.data.JUEVES.CASTILLA.campo.concat(s.data.JUEVES['JUVENIL B'].campo), V: s.data.VIERNES.CASTILLA.campo.concat(s.data.VIERNES['JUVENIL B'].campo) });
+        await p.cerrar();
+      }
+    }
+  },
+  async 'Futuro: uno prepara la semana que viene mientras el otro trabaja en la actual'(b){
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-11T10:00', 'a@test.com');
+    const pb = await abrir(b, '2026-12-11T10:00', 'b@test.com');
+    await irA(pa, 2026, 12, 14);
+    await editar(pa, function(){ data.LUNES.CASTILLA.campo.push('L1'); });
+    await editar(pb, function(){ data.VIERNES['JUVENIL B'].campo.push('V1'); });
+    await esperarGuardado(pa); await esperarGuardado(pb);
+    await editar(pb, function(){ data.SÁBADO['JUVENIL B'].campo.push('V2'); }); await esperarGuardado(pb);
+    await pa.cerrar(); await pb.cerrar();
+    const p = await abrir(b, '2026-12-14T09:00', 'b@test.com'); let s = await est(p);
+    check('lunes 14 con lo de A', campo(s,'LUNES').includes('L1'), campo(s,'LUNES'));
+    await irA(p, 2026, 12, 7); s = await est(p);
+    check('semana del 7 con lo de B', s.data.VIERNES['JUVENIL B'].campo.includes('V1') && s.data.SÁBADO['JUVENIL B'].campo.includes('V2'));
+    await p.cerrar();
   },
 };
 
