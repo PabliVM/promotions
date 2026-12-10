@@ -687,12 +687,22 @@ try {
   window.fbCargarPerfiles = async function(){
     try{
       const snap = await db.collection('config').doc('perfiles').get();
-      return { ok:true, perfiles: (snap.exists && snap.data().perfiles) || {} };
-    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e), perfiles:{} }; }
+      const d = snap.exists ? snap.data() : {};
+      return { ok:true, perfiles: d.perfiles || {}, usuarios: Array.isArray(d.usuarios) ? d.usuarios : [] };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e), perfiles:{}, usuarios:[] }; }
+  };
+  // Apunta el email en la lista de usuarios conocidos (para que salga en Perfiles)
+  window.fbRegistrarUsuario = async function(email){
+    try{
+      if(!email) return { ok:false };
+      await db.collection('config').doc('perfiles').set({ usuarios: firebase.firestore.FieldValue.arrayUnion(email) }, { merge: true });
+      return { ok:true };
+    }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
   };
   window.fbGuardarPerfiles = async function(perfiles){
     try{
-      await db.collection('config').doc('perfiles').set({ perfiles: JSON.parse(JSON.stringify(perfiles)), _ts: firebase.firestore.FieldValue.serverTimestamp() });
+      // mergeFields: sustituye 'perfiles' entero sin borrar la lista de 'usuarios'
+      await db.collection('config').doc('perfiles').set({ perfiles: JSON.parse(JSON.stringify(perfiles)), _ts: firebase.firestore.FieldValue.serverTimestamp() }, { mergeFields: ['perfiles','_ts'] });
       return { ok:true };
     }catch(e){ return { ok:false, reason:'error', message:fbErrorMsg(e) }; }
   };
@@ -781,6 +791,7 @@ try {
   window.fbSetPorterosCompleto = _fbStub(MSG);
   window.fbCargarPerfiles = async function(){ return { ok:false, perfiles:{}, message:MSG }; };
   window.fbGuardarPerfiles = _fbStub(MSG);
+  window.fbRegistrarUsuario = _fbStub(MSG);
   window.fbTomarEquipos = _fbStub(MSG);
   window.fbSoltarEquipos = _fbStub(MSG);
   window.fbPedirControl = _fbStub(MSG);

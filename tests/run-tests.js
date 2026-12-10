@@ -241,6 +241,20 @@ const PRUEBAS = {
     check('el segundo en solo lectura', !(await puede(p2, 'CASTILLA')) && /está editando/.test(await banner(p2)));
     await p1.cerrar(); await p2.cerrar();
   },
+  async 'Perfiles: salen los usuarios que han entrado'(b){
+    semilla('2026-12-07', false);
+    const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    const pb = await abrir(b, '2026-12-09T10:00', 'c@test.com');
+    await pb.waitForTimeout(500);
+    await pa.evaluate(() => abrirPerfiles()); await pa.waitForTimeout(500);
+    const txt = await pa.evaluate(() => document.body.innerText);
+    check('aparece el otro usuario', /c@test\.com/.test(txt));
+    // guardar perfiles no borra la lista de usuarios
+    await pa.evaluate(() => [...document.querySelectorAll('button')].find(x => x.textContent === 'Guardar').click());
+    await pa.waitForTimeout(500);
+    check('la lista de usuarios se conserva', ((STORE['config/perfiles'] || {}).usuarios || []).includes('c@test.com'), STORE['config/perfiles']);
+    await pa.cerrar(); await pb.cerrar();
+  },
   async 'Inactividad: 10 min sin tocar nada cierra sesión y libera'(b){
     semilla('2026-12-07', true);
     const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
