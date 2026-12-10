@@ -234,6 +234,7 @@
     const rp = await window.fbCargarPerfiles();
     perfiles = (rp && rp.perfiles) || {};
     ultimaActividad = Date.now();
+    if(miEmail() && window.fbRegistrarUsuario && !((rp && rp.usuarios) || []).includes(miEmail())) window.fbRegistrarUsuario(miEmail());
     if(!escuchando){
       escuchando = true;
       window.fbEscucharBloqueos(d=>{
@@ -260,6 +261,8 @@
     const rp = await window.fbCargarPerfiles();
     const edit = JSON.parse(JSON.stringify((rp && rp.perfiles) || perfiles || {}));
     if(miEmail() && !edit[miEmail()]) edit[miEmail()] = [];
+    // Usuarios que ya han entrado alguna vez (aunque aún no tengan equipos asignados)
+    ((rp && rp.usuarios) || []).forEach(e=>{ if(e && !edit[e]) edit[e] = []; });
     const ov = document.createElement('div');
     ov.style.cssText = 'position:fixed;inset:0;z-index:10600;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
     const box = document.createElement('div');
