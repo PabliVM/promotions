@@ -2275,9 +2275,10 @@ async function arrancarDesdeFirebase(){
   }
   try{
     if(!window._fbReady){
-      await new Promise((res,rej)=>{
-        const t=setTimeout(()=>rej('timeout'),6000);
-        window.addEventListener('firebase-ready',()=>{clearTimeout(t);res();},{once:true});
+      // Sin límite de tiempo: la pantalla de login tapa la app hasta entrar (antes, si
+      // se tardaba >6 s en hacer login, la app arrancaba vacía y nunca cargaba datos).
+      await new Promise(res=>{
+        window.addEventListener('firebase-ready',()=>res(),{once:true});
       });
     }
     const res = await window.fbCargarSesion('principal');
@@ -2462,10 +2463,31 @@ async function arrancarDesdeFirebase(){
     }
   }catch(e){
     console.warn('[arranque] Firebase no disponible, usando datos locales:', e);
-    if(!cargado){ initTiposConfig(); await _esperarRenderListo(); render(); }
+    initTiposConfig(); await _esperarRenderListo(); render();
   }
 }
 arrancarDesdeFirebase();
+
+// App abierta durante el cambio de semana (p. ej. móvil del sábado al lunes): seguía
+// mostrando la semana anterior. Al volver a la app, si ya es otra semana real y no hay
+// nada pendiente de guardar, recargar para abrir la semana nueva.
+(function(){
+  function _keyLunesHoy(){
+    const h = new Date(); const dw = h.getDay();
+    const l = new Date(h.getFullYear(), h.getMonth(), h.getDate() + (dw===0 ? -6 : 1-dw));
+    return l.getFullYear()+'-'+String(l.getMonth()+1).padStart(2,'0')+'-'+String(l.getDate()).padStart(2,'0');
+  }
+  const _keyAlCargar = _keyLunesHoy();
+  function _revisarCambioSemana(){
+    if(document.visibilityState === 'hidden') return;
+    if(_keyLunesHoy() === _keyAlCargar) return;
+    if(window._hayGuardadoPendiente || window._cambiandoSemana){ setTimeout(_revisarCambioSemana, 2000); return; }
+    location.reload();
+  }
+  document.addEventListener('visibilitychange', _revisarCambioSemana);
+  window.addEventListener('focus', _revisarCambioSemana);
+  setInterval(_revisarCambioSemana, 60000);
+})();
 
 // ══════════════════════════════════════════════════
 // SINCRONIZACIÓN EN VIVO — aplica cambios de otras personas sin recargar

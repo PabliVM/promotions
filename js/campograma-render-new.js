@@ -69,7 +69,26 @@ function renderDias(){
       <span class="dia-tab-nombre">${d.slice(0,3)}</span>
       <span class="dia-tab-fecha">${numDia||''}</span>
       <span class="dia-tab-dot"></span>`;
-    tab.onclick=()=>{
+    tab.onclick=async ()=>{
+      // Fin de semana + día L–V ya pasado de la semana actual: casi siempre se quiere
+      // preparar el de la semana SIGUIENTE (si no, se edita el pasado y "desaparece").
+      const _hoy = new Date(), _dw = _hoy.getDay(), _idx = DIAS.indexOf(d);
+      if((_dw===6 || _dw===0) && _idx<=4 && !window._noPreguntarSemanaSig
+         && typeof esSemanaActualDeVerdad==='function' && esSemanaActualDeVerdad()
+         && typeof window.irASemanaLunes==='function'){
+        const _lunSig = new Date(_hoy.getFullYear(), _hoy.getMonth(), _hoy.getDate() + (_dw===0 ? 1 : 2));
+        const _fSig = new Date(_lunSig); _fSig.setDate(_lunSig.getDate()+_idx);
+        if(confirm('El '+d+' '+f+' de esta semana ya ha pasado.\n\n¿Ir al '+d+' '+_fSig.getDate()+'/'+(_fSig.getMonth()+1)+' de la semana siguiente?\n\nAceptar = semana siguiente · Cancelar = quedarme en '+f)){
+          await window.irASemanaLunes(_lunSig);
+          if(_semanaKeyActual === _lunSig.getFullYear()+'-'+String(_lunSig.getMonth()+1).padStart(2,'0')+'-'+String(_lunSig.getDate()).padStart(2,'0')){
+            dia=d;sessionStorage.setItem('rm_dia',d);
+            _diaElegidoManualmente = true;
+            renderDias();renderCards();
+          }
+          return;
+        }
+        window._noPreguntarSemanaSig = true; // no volver a preguntar en esta sesión
+      }
       dia=d;sessionStorage.setItem('rm_dia',d);
       _diaElegidoManualmente = true;
       renderDias();renderCards();
