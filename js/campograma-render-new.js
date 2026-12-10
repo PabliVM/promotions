@@ -216,9 +216,13 @@ async function aplicarSemana(){
      && !(typeof hayQueFrenarGuardado === 'function' && hayQueFrenarGuardado())){
     try{
       clearTimeout(_autoSaveTimer);
-      const rF = await window.fbGuardarSesion('principal', buildPayload(false));
-      if(rF && rF.ok) window._hayGuardadoPendiente = false;
-    }catch(eF){ console.warn('Volcado previo al cambio de semana falló:', eF); }
+      const _env = JSON.parse(JSON.stringify(buildPayload(false)));
+      const rF = await window.fbGuardarSesion('principal', _env);
+      if(rF && rF.ok){
+        window._hayGuardadoPendiente = false; window._principalSinGuardar = false;
+        if(rF.remotos && typeof aplicarFusionLocal === 'function') aplicarFusionLocal(rF.fusion, _env);
+      } else window._principalSinGuardar = true;
+    }catch(eF){ window._principalSinGuardar = true; console.warn('Volcado previo al cambio de semana falló:', eF); }
   } else if(typeof esSemanaActualDeVerdad === 'function' && !esSemanaActualDeVerdad() && window._hayGuardadoPendiente
      && _semanaKeyActual && typeof window.fbGuardarSemanaArchivada === 'function'
      && !(typeof hayQueFrenarGuardado === 'function' && hayQueFrenarGuardado())){
@@ -226,12 +230,14 @@ async function aplicarSemana(){
     // antes de salir (si no, quedaba solo en memoria y se perdía al recargar).
     try{
       clearTimeout(_autoSaveTimer);
-      const rF = await window.fbGuardarSemanaArchivada(_semanaKeyActual, {
+      const _env = JSON.parse(JSON.stringify({
         data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
         primerEquipoJugadores, notas: window._notasData||{}, origen, historicoJugador
-      });
+      }));
+      const rF = await window.fbGuardarSemanaArchivada(_semanaKeyActual, _env);
       if(rF && rF.ok){
         window._hayGuardadoPendiente = false;
+        if(rF.remotos && typeof aplicarFusionLocal === 'function') aplicarFusionLocal(rF.fusion, _env);
         if(window._semanasSucias) window._semanasSucias.delete(_semanaKeyActual);
       }
     }catch(eF){ console.warn('Volcado previo al cambio de semana falló:', eF); }
@@ -291,6 +297,7 @@ async function aplicarSemana(){
       sessionStorage.setItem('rm_dia', d);
     }
   });
+  if(typeof fijarBaseDesdeLocal === 'function') fijarBaseDesdeLocal(); // base = semana ya normalizada
   window._cambiandoSemana = false;
   autoGuardar();
   renderDias();

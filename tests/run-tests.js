@@ -7,31 +7,53 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const MOCK = fs.readFileSync(path.join(__dirname, 'mock-firebase.js'), 'utf8');
-const PLANTILLA = { CASTILLA: ['A','B','C','D','E','F'] };
+const PLANTILLA = { CASTILLA: ['A','B','C','D','E','F'], 'JUVENIL B': ['J1','J2','J3'] };
+const PERFILES = { 'a@test.com': ['CASTILLA','RMC','JUVENIL A'], 'b@test.com': ['JUVENIL B','JUVENIL C','CADETE A'] };
 
-let STORE = {};
+const STORE = {};
 let fallos = 0, ok = 0;
 function check(nombre, cond, info){
   if(cond){ ok++; console.log('  ✓ '+nombre); }
   else { fallos++; console.log('  ✗ '+nombre+(info!==undefined ? '  → '+JSON.stringify(info) : '')); }
 }
-function semilla(lunesKey){
-  STORE = {};
+function semilla(lunesKey, conPerfiles){
+  for(const k of Object.keys(STORE)) delete STORE[k];
   STORE['sesiones/principal'] = { plantillas: JSON.parse(JSON.stringify(PLANTILLA)), ultimaSemanaKey: lunesKey, data: {}, _ts: { __ts: 1 } };
+  if(conPerfiles) STORE['config/perfiles'] = { perfiles: JSON.parse(JSON.stringify(PERFILES)) };
 }
+const puede = (p, eq) => p.evaluate(eq => window.puedoEditarEquipo(eq), eq);
+const banner = p => p.evaluate(() => (document.getElementById('bloqueo-banner') || {}).textContent || '');
 
-async function abrir(browser, fecha){
+const ABIERTAS = new Set();
+const VERS = {}; // versión de cada documento en el almacén común (para transacciones)
+async function difundir(origen, k, json){
+  const v = VERS[k] || 0; // las páginas ignoran versiones más viejas (como Firestore, en orden)
+  for(const q of ABIERTAS) if(q !== origen) await q.evaluate(([k, j, v]) => window.__remoteSet && window.__remoteSet(k, j, v), [k, json, v]).catch(()=>{});
+}
+async function abrir(browser, fecha, email){
   const ctx = await browser.newContext();
   const p = await ctx.newPage();
   p.errores = [];
   p.on('pageerror', e => p.errores.push(e.message));
-  await p.exposeFunction('__persist', (k, v) => { if(v === null) delete STORE[k]; else STORE[k] = JSON.parse(v); });
-  await p.addInitScript(([store, target]) => {
-    window.__STORE__ = store;
+  if(process.env.DEBUG) p.on('console', m => console.log('  [pág]', m.text().slice(0,160)));
+  await p.exposeFunction('__persist', async (k, v) => {
+    if(v === null) delete STORE[k]; else STORE[k] = JSON.parse(v);
+    VERS[k] = (VERS[k] || 0) + 1;
+    await difundir(p, k, v); // propagar a los otros "dispositivos" abiertos
+  });
+  await p.exposeFunction('__nodeGet', k => ({ v: VERS[k] || 0, json: STORE[k] === undefined ? null : JSON.stringify(STORE[k]) }));
+  await p.exposeFunction('__nodeCommit', async (leidos, nuevos) => {
+    if(Object.keys(leidos).some(k => (VERS[k] || 0) !== leidos[k])) return false;
+    for(const n of nuevos){ if(n.json === null) delete STORE[n.path]; else STORE[n.path] = JSON.parse(n.json); VERS[n.path] = (VERS[n.path] || 0) + 1; }
+    for(const n of nuevos) await difundir(p, n.path, n.json);
+    return true;
+  });
+  await p.addInitScript(([store, target, email]) => {
+    window.__STORE__ = store; window.__EMAIL = email;
     const RD = Date; window.__off = target - RD.now();
     class FD extends RD { constructor(...a){ if(a.length === 0) super(RD.now() + window.__off); else super(...a); } static now(){ return RD.now() + window.__off; } }
     window.Date = FD;
-  }, [STORE, new Date(fecha).getTime()]);
+  }, [STORE, new Date(fecha).getTime(), email || 'a@test.com']);
   await p.route('**/*', async r => {
     const u = r.request().url();
     if(u.includes('gstatic.com')) return r.fulfill({ body: u.includes('app-compat') ? MOCK : '', contentType: 'application/javascript' });
@@ -44,7 +66,9 @@ async function abrir(browser, fecha){
   await p.goto('http://app/index.html');
   await p.waitForFunction(() => typeof window.irASemanaLunes === 'function' && typeof _semanaKeyActual === 'string');
   await p.waitForTimeout(1500);
-  p.cerrar = () => ctx.close();
+  await p.waitForFunction(() => !window._hayGuardadoPendiente, null, { timeout: 15000 }).catch(()=>{});
+  ABIERTAS.add(p);
+  p.cerrar = () => { ABIERTAS.delete(p); return ctx.close(); };
   return p;
 }
 const est = p => p.evaluate(() => ({ key: _semanaKeyActual, dia, data: JSON.parse(JSON.stringify(data)), primer: primerEquipoJugadores, notas: window._notasData }));
@@ -152,11 +176,90 @@ const PRUEBAS = {
     check('entre semana no pregunta', !jue);
     await p.cerrar();
   },
+  async 'Perfiles: dos a la vez en equipos distintos no se pisan'(b){
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    const pb = await abrir(b, '2026-12-09T10:00', 'b@test.com');
+    check('A edita sus equipos', await puede(pa, 'CASTILLA') && !(await puede(pa, 'JUVENIL B')));
+    check('B edita sus equipos', await puede(pb, 'JUVENIL B') && !(await puede(pb, 'CASTILLA')));
+    await ponerCampo(pa, 'LUNES', 'A');
+    await editar(pb, function(){ data.LUNES['JUVENIL B'].campo.push('J1'); });
+    await pa.waitForTimeout(3500);
+    await editar(pa, function(){ data.MARTES.CASTILLA.campo.push('B'); });
+    await pa.waitForTimeout(3000);
+    const sa = await est(pa);
+    check('A ve lo de B sin recargar', sa.data.LUNES['JUVENIL B'].campo.includes('J1'), sa.data.LUNES['JUVENIL B'].campo);
+    await pa.cerrar(); await pb.cerrar();
+    const pc = await abrir(b, '2026-12-09T12:00', 'a@test.com');
+    const s = await est(pc);
+    check('Castilla de A guardado', campo(s, 'LUNES').includes('A') && campo(s, 'MARTES').includes('B'), [campo(s,'LUNES'), campo(s,'MARTES')]);
+    check('Juvenil B de B guardado', s.data.LUNES['JUVENIL B'].campo.includes('J1'), s.data.LUNES['JUVENIL B'].campo);
+    check('sin errores JS', !pc.errores.length, pc.errores);
+    await pc.cerrar();
+  },
+  async 'Perfiles: semana siguiente preparada por los dos'(b){
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-12T10:00', 'a@test.com');
+    const pb = await abrir(b, '2026-12-12T10:00', 'b@test.com');
+    await irA(pa, 2026, 12, 14); await irA(pb, 2026, 12, 14);
+    await ponerCampo(pa, 'LUNES', 'C');
+    await editar(pb, function(){ data.LUNES['JUVENIL B'].campo.push('J2'); });
+    await pa.waitForTimeout(3500);
+    await pa.cerrar(); await pb.cerrar();
+    const pc = await abrir(b, '2026-12-14T09:00', 'b@test.com');
+    const s = await est(pc);
+    check('lunes con lo de A', campo(s, 'LUNES').includes('C'), campo(s, 'LUNES'));
+    check('lunes con lo de B', s.data.LUNES['JUVENIL B'].campo.includes('J2'), s.data.LUNES['JUVENIL B'].campo);
+    await pc.cerrar();
+  },
+  async 'Bloqueo: aviso, solo lectura y pedir control'(b){
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    const pb = await abrir(b, '2026-12-09T10:00', 'b@test.com');
+    await pb.waitForTimeout(500);
+    const t = await banner(pb);
+    check('B ve el aviso de A', /a está editando CASTILLA, RMC, JUVENIL A/.test(t), t);
+    const bloqueado = await pb.evaluate(() => {
+      const el = document.querySelector('[data-eq-card="CASTILLA"]');
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+      (el.querySelector('*') || el).dispatchEvent(ev); return ev.defaultPrevented;
+    });
+    check('B no puede tocar Castilla', bloqueado);
+    let msg = ''; pa.once('dialog', d => { msg = d.message(); d.accept(); });
+    await pb.evaluate(() => [...document.querySelectorAll('#bloqueo-banner button')].find(x => /Pedir control/.test(x.textContent)).click());
+    await pb.waitForTimeout(1500);
+    check('A recibe la petición', /b pide el control de CASTILLA, RMC, JUVENIL A/.test(msg), msg);
+    check('B ya puede editar Castilla', await puede(pb, 'CASTILLA'));
+    check('A ya no puede editar Castilla', !(await puede(pa, 'CASTILLA')));
+    await pa.cerrar(); await pb.cerrar();
+  },
+  async 'Bloqueo: mismo usuario en dos dispositivos'(b){
+    semilla('2026-12-07', false);
+    const p1 = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    const p2 = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    check('el primero edita', await puede(p1, 'CASTILLA'));
+    check('el segundo en solo lectura', !(await puede(p2, 'CASTILLA')) && /está editando/.test(await banner(p2)));
+    await p1.cerrar(); await p2.cerrar();
+  },
+  async 'Inactividad: 10 min sin tocar nada cierra sesión y libera'(b){
+    semilla('2026-12-07', true);
+    const pa = await abrir(b, '2026-12-09T10:00', 'a@test.com');
+    let recargas = 0; pa.on('framenavigated', () => recargas++);
+    const id = await pa.evaluate(() => window._miDispositivoId);
+    await pa.evaluate(() => { window.__off += 11 * 60000; document.dispatchEvent(new Event('visibilitychange')); });
+    await pa.waitForTimeout(1500);
+    const locks = (STORE['config/bloqueos'] || {}).locks || {};
+    check('libera sus equipos', !Object.values(locks).some(l => l && l.owner === id), locks);
+    check('cierra sesión y recarga', recargas > 0);
+    await pa.cerrar();
+  },
 };
 
 (async () => {
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const filtro = process.env.PRUEBA ? new RegExp(process.env.PRUEBA, 'i') : null; // PRUEBA=texto → solo esas
   for(const [nombre, fn] of Object.entries(PRUEBAS)){
+    if(filtro && !filtro.test(nombre)) continue;
     console.log('\n▶ ' + nombre);
     try { await fn(browser); } catch(e){ fallos++; console.log('  ✗ excepción: ' + e.message.split('\n')[0]); }
   }

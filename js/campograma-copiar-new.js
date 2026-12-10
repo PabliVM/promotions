@@ -276,8 +276,10 @@ async function obtenerFotoSemanaSoloLectura(lunesKey){
     const res = await window.fbCargarSemanaArchivada(lunesKey);
     if(res && res.ok && res.data){
       _semanasGuardadas[lunesKey] = res.data; // refrescar la caché con lo real
+      if(lunesKey !== _semanaKeyActual && window.fbFijarBase) window.fbFijarBase('semana:'+lunesKey, res.data);
       return res.data;
     }
+    if(res && res.reason === 'not_found' && lunesKey !== _semanaKeyActual && window.fbFijarBase) window.fbFijarBase('semana:'+lunesKey, null);
   }
   if(_semanasGuardadas[lunesKey]) return _semanasGuardadas[lunesKey]; // último recurso
   return null;

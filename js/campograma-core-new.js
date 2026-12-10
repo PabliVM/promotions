@@ -99,7 +99,9 @@ async function cargarFotoSemana(key){
     // La semana de HOY vive solo en sesiones/principal, nunca en semanas/{key}
     // (esa colección puede tener ahí un doc viejo/vacío). Preferir la caché en
     // memoria (recién capturada al salir de hoy) y, si no existe, principal.
-    foto = _semanasGuardadas[key];
+    // Principal primero (trae también lo del otro perfil); la caché solo si el último
+    // guardado de hoy no llegó a Firebase.
+    if(window._principalSinGuardar) foto = _semanasGuardadas[key];
     if(!foto && typeof window.fbCargarSesion === 'function'){
       const resP = await window.fbCargarSesion('principal');
       // Solo vale si principal es de ESTA semana — al cambiar de semana (lunes) principal
@@ -109,6 +111,7 @@ async function cargarFotoSemana(key){
         _semanasGuardadas[key] = foto;
       }
     }
+    if(!foto) foto = _semanasGuardadas[key];
     // Principal aún es de otra semana (p. ej. lunes): usar lo preparado/copiado de
     // antemano en semanas/{key}, que antes se ignoraba y se perdía.
     if(!foto && typeof window.fbCargarSemanaArchivada === 'function'){
@@ -116,6 +119,8 @@ async function cargarFotoSemana(key){
       if(resA && resA.ok && resA.data){
         foto = resA.data;
         _semanasGuardadas[key] = foto;
+        if(window.fbFijarBase) window.fbFijarBase('semana:'+key, resA.data);
+        window._baseDesdeLocalTrasCargar = true;
       } else if(resA && resA.reason === 'error'){
         window._falloLecturaSemana = true;
       }
@@ -125,6 +130,7 @@ async function cargarFotoSemana(key){
     if(res && res.ok && res.data){
       foto = res.data;
       _semanasGuardadas[key] = foto; // refrescar la caché con lo real
+      if(window.fbFijarBase) window.fbFijarBase('semana:'+key, res.data);
     } else if(res && res.reason === 'error'){
       window._falloLecturaSemana = true; // fallo de lectura/conexión, NO "semana vacía"
     }
@@ -137,7 +143,66 @@ async function cargarFotoSemana(key){
   window._notasData = foto.notas || {};
   if(foto.origen) origen = foto.origen;
   historicoJugador = foto.historicoJugador || {};
+  if(window._baseDesdeLocalTrasCargar){ window._baseDesdeLocalTrasCargar = false; fijarBaseDesdeLocal(); }
   return true;
+}
+// ── Fusión: aplicar en local lo que llegó del servidor (cambios del otro perfil) ──
+var _CAMPOS_LOCALES = {
+  data:[()=>data, v=>{data=v;}], pos:[()=>pos, v=>{pos=v;}], plantillas:[()=>plantillas, v=>{plantillas=v;}],
+  origen:[()=>origen, v=>{origen=v;}], colNames:[()=>colNames, v=>{colNames=v;}], extraZonas:[()=>extraZonas, v=>{extraZonas=v;}],
+  promInfo:[()=>promInfo, v=>{promInfo=v;}], multiEq:[()=>multiEq, v=>{multiEq=v;}],
+  notas:[()=>window._notasData||{}, v=>{window._notasData=v;}], movimientos:[()=>movimientos, v=>{movimientos=v;}],
+  historicoJugador:[()=>historicoJugador, v=>{historicoJugador=v;}], modoUYL:[()=>modoUYL, v=>{modoUYL=v;}],
+  listaUYL:[()=>listaUYL, v=>{listaUYL=v;}], listaUYLExcl:[()=>window.listaUYLExcl||[], v=>{window.listaUYLExcl=v;}],
+  tipoPartido:[()=>tipoPartido, v=>{tipoPartido=v;}], tiposConfig:[()=>tiposConfig, v=>{tiposConfig=v;}],
+  modoDescanso:[()=>modoDescanso, v=>{modoDescanso=v;}], modoPartido:[()=>modoPartido, v=>{modoPartido=v;}],
+  primerEquipoJugadores:[()=>primerEquipoJugadores, v=>{primerEquipoJugadores=v;}], rivales:[()=>window.rivales||{}, v=>{rivales=v; window.rivales=v;}]
+};
+function _asegurarEstructuraData(){
+  for(const d of DIAS) for(const e of EQUIPOS){
+    if(!data[d]) data[d]={};
+    if(!data[d][e]) data[d][e]={};
+    for(const z of ZONAS) if(!data[d][e][z]) data[d][e][z]=[];
+  }
+  // Jugadores de la plantilla que no estén en ninguna zona → Disponibles (igual que al arrancar)
+  EQUIPOS.forEach(eq=>{
+    (plantillas[eq]||[]).forEach(nombre=>{
+      DIAS.forEach(d=>{
+        const enAlgunaZona = ZONAS.some(z=>(data[d][eq][z]||[]).includes(nombre));
+        if(!enAlgunaZona) data[d][eq].disponibles.push(nombre);
+      });
+    });
+  });
+}
+// base -> local actual -> servidor: los trozos que NO he tocado desde 'base' toman lo del
+// servidor; los que sí he tocado se quedan como están. Devuelve nº de trozos actualizados.
+function aplicarFusionLocal(servidor, base){
+  if(!servidor || !base || typeof window._fusionarTrozos !== 'function') return 0;
+  const actual = {};
+  Object.keys(servidor).forEach(c=>{ if(_CAMPOS_LOCALES[c] && (c in base)) actual[c] = JSON.parse(JSON.stringify(_CAMPOS_LOCALES[c][0]())); });
+  const r = window._fusionarTrozos(base, actual, servidor);
+  if(!r.remotos) return 0;
+  Object.keys(actual).forEach(c=>{
+    if(JSON.stringify(actual[c]) !== JSON.stringify(r.out[c])) _CAMPOS_LOCALES[c][1](r.out[c]);
+  });
+  _asegurarEstructuraData();
+  return r.remotos;
+}
+window.aplicarFusionLocal = aplicarFusionLocal;
+// Tras cargar/crear una semana sin leerla de su documento: lo que hay en local pasa a ser
+// la base de la fusión (así, si el otro perfil ya guardó algo ahí, no se pisa).
+function fijarBaseDesdeLocal(){
+  if(!window.fbFijarBase || !_semanaKeyActual) return;
+  if(typeof esSemanaActualDeVerdad === 'function' && esSemanaActualDeVerdad()){
+    if(typeof buildPayload !== 'function') return;
+    const { semanasGuardadas, ...p } = buildPayload(false);
+    window.fbFijarBase('principal', p);
+  } else {
+    window.fbFijarBase('semana:'+_semanaKeyActual, {
+      data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
+      primerEquipoJugadores, notas: window._notasData || {}, origen, historicoJugador
+    });
+  }
 }
 function crearSemanaVacia(){
   data = JSON.parse(JSON.stringify(RAW));
@@ -151,6 +216,7 @@ function crearSemanaVacia(){
       });
     });
   });
+  fijarBaseDesdeLocal();
 }
 for(const d of DIAS) for(const e of EQUIPOS){
   if(!data[d])  data[d]={};
@@ -2433,6 +2499,8 @@ async function arrancarDesdeFirebase(){
       await _esperarRenderListo();
       render(); renderMultiEqBar();
       console.log('✅ Sesión principal cargada desde Firebase');
+      fijarBaseDesdeLocal(); // base de la fusión = estado ya normalizado
+      iniciarEscuchaEnVivo();
       fijarTotalJugadoresConocido();
       hacerBackupDiarioSiHaceFalta();
     } else {
@@ -2493,17 +2561,24 @@ arrancarDesdeFirebase();
 // SINCRONIZACIÓN EN VIVO — aplica cambios de otras personas sin recargar
 // ══════════════════════════════════════════════════
 var _ultimoTsRemoto = null;
+var _escuchaIniciada = false;
 function iniciarEscuchaEnVivo(){
-  if(typeof window.fbEscucharSesion !== 'function') return;
+  if(_escuchaIniciada || typeof window.fbEscucharSesion !== 'function') return;
+  _escuchaIniciada = true;
   window.fbEscucharSesion('principal', (payload)=>{
     try{
-      if(window._hayGuardadoPendiente) return;
-      const tsNum = payload._ts && payload._ts.toMillis ? payload._ts.toMillis() : null;
-      if(tsNum !== null){
-        if(tsNum === _ultimoTsRemoto) return;
-        _ultimoTsRemoto = tsNum;
+      if(window._hayGuardadoPendiente || window._cambiandoSemana) return;
+      // Solo si se está viendo la semana real de hoy y principal es de esa semana
+      if(!payload || payload.ultimaSemanaKey !== _semanaKeyActual) return;
+      if(typeof esSemanaActualDeVerdad === 'function' && !esSemanaActualDeVerdad()) return;
+      const base = window.fbBase ? window.fbBase('principal') : null;
+      const n = aplicarFusionLocal(payload, base);
+      if(window.fbFijarBase) window.fbFijarBase('principal', payload);
+      if(n){
+        if(typeof fijarTotalJugadoresConocido === 'function') fijarTotalJugadoresConocido();
+        render();
+        toast('☁️ Actualizado con cambios del otro perfil');
       }
-      aplicarPayloadRemoto(payload);
     }catch(err){
       console.error('[escucha en vivo] error aplicando cambio remoto:', err);
     }

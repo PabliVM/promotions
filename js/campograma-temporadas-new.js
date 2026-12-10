@@ -171,7 +171,7 @@ function autoGuardar(){
           return;
         }
       }
-      const payload=buildPayload(false);
+      const payload=JSON.parse(JSON.stringify(buildPayload(false))); // copia: lo enviado (base de la fusión)
       // Si NO estamos viendo/editando la semana real de HOY (por ejemplo, navegaste a
       // otra semana con el calendario para consultarla o retocarla), el guardado va
       // DIRECTO al documento de ESA semana — nunca a "principal". "principal" debe
@@ -180,13 +180,16 @@ function autoGuardar(){
       // reconciliarlo y puede acabar sobrescribiendo datos buenos con una versión
       // vieja (esto causó una pérdida real de una copia ya guardada).
       if(!esSemanaActualDeVerdad() && typeof window.fbGuardarSemanaArchivada === 'function' && _semanaKeyActual){
-        const snapshot = {
+        const snapshot = JSON.parse(JSON.stringify({
           data, pos, promInfo, multiEq, modoPartido, modoDescanso, tipoPartido,
           primerEquipoJugadores, notas: window._notasData||{}, origen, historicoJugador
-        };
-        window.fbGuardarSemanaArchivada(_semanaKeyActual, snapshot).then(res=>{
+        }));
+        const _keyGuardada = _semanaKeyActual;
+        window.fbGuardarSemanaArchivada(_keyGuardada, snapshot).then(res=>{
           if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
           if(res && res.ok){
+            if(res.remotos && _keyGuardada === _semanaKeyActual && typeof aplicarFusionLocal === 'function'
+               && aplicarFusionLocal(res.fusion, snapshot)){ render(); }
             ocultarAvisoGuardadoFallido();
             if(window._semanasSucias) window._semanasSucias.delete(_semanaKeyActual);
           } else {
@@ -221,7 +224,14 @@ function intentarGuardarConReintentos(sesion, payload, miVersion, intento){
   window.fbGuardarSesion(sesion, payload).then(res=>{
     if(res && res.ok){
       console.log('✓ Auto-sync Firebase:', sesion);
+      window._principalSinGuardar = false;
       if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
+      // Traer a pantalla lo que el otro perfil guardó (solo trozos que no he vuelto a tocar)
+      if(res.remotos && payload.ultimaSemanaKey === _semanaKeyActual && typeof aplicarFusionLocal === 'function'
+         && aplicarFusionLocal(res.fusion, payload)){
+        if(typeof fijarTotalJugadoresConocido === 'function') fijarTotalJugadoresConocido();
+        render();
+      }
       ocultarAvisoGuardadoFallido();
       // Actualizar la referencia de "último estado bueno conocido" — así el freno solo
       // salta ante una CAÍDA BRUSCA respecto al guardado anterior, no se acumula si vas
@@ -235,6 +245,7 @@ function intentarGuardarConReintentos(sesion, payload, miVersion, intento){
       setTimeout(()=>intentarGuardarConReintentos(sesion, payload, miVersion, intento+1), espera);
     } else {
       if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
+      window._principalSinGuardar = true;
       mostrarAvisoGuardadoFallido();
     }
   }).catch(e=>{
@@ -244,6 +255,7 @@ function intentarGuardarConReintentos(sesion, payload, miVersion, intento){
       setTimeout(()=>intentarGuardarConReintentos(sesion, payload, miVersion, intento+1), espera);
     } else {
       if(_guardadoVersion === miVersion) window._hayGuardadoPendiente = false;
+      window._principalSinGuardar = true;
       mostrarAvisoGuardadoFallido();
     }
   });
