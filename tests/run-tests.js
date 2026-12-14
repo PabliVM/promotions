@@ -623,6 +623,34 @@ const PRUEBAS = {
     check('no los ha pisado', JSON.stringify(STORE['sesiones/principal'].data).includes('"A"'));
     await p.cerrar();
   },
+  async 'Copiar: los jugadores mantienen su posición en el campo'(b){
+    semilla('2026-12-14');
+    const p = await abrir(b, '2026-12-14T10:00');
+    await editar(p, function(){ data.LUNES.CASTILLA.campo.push('A','B'); savePos('LUNES','CASTILLA','A',20,30); savePos('LUNES','CASTILLA','B',70,80); });
+    await esperarGuardado(p);
+    const copiar = (cfg) => p.evaluate(async c => {
+      _copyTipo = c.tipo; _copyEqs = new Set(['CASTILLA']); _copyDiaOrigen = 'LUNES'; _copyModo = 'todo';
+      _copyDiasDest = new Set(c.dias || []);
+      _copyOrigenSemanaLunes = c.origen ? new Date(...c.origen) : null;
+      _copyDiaSemanaLunes = c.destDia ? new Date(...c.destDia) : null;
+      _copySemanaDestLunes = c.destSem ? new Date(...c.destSem) : null;
+      await ejecutarCopia();
+    }, cfg);
+    const posDe = (d, n) => p.evaluate(([d, n]) => JSON.stringify(pos[key(d, 'CASTILLA', n)] || null), [d, n]);
+    await copiar({ tipo: 'dia', dias: ['MARTES'] });
+    check('misma semana: A y B en su sitio', (await posDe('MARTES','A')) === '[20,30]' && (await posDe('MARTES','B')) === '[70,80]', [await posDe('MARTES','A'), await posDe('MARTES','B')]);
+    await copiar({ tipo: 'dia', dias: ['MIÉRCOLES'], origen: [2026, 11, 14] });
+    check('origen elegido en el calendario: en su sitio', (await posDe('MIÉRCOLES','A')) === '[20,30]', await posDe('MIÉRCOLES','A'));
+    await copiar({ tipo: 'dia', dias: ['JUEVES'], destDia: [2026, 11, 21] });
+    await copiar({ tipo: 'semana', destSem: [2026, 11, 28] });
+    await esperarGuardado(p);
+    await irA(p, 2026, 12, 21);
+    check('a otra semana (día): en su sitio', (await posDe('JUEVES','A')) === '[20,30]' && (await posDe('JUEVES','B')) === '[70,80]', [await posDe('JUEVES','A'), await posDe('JUEVES','B')]);
+    await irA(p, 2026, 12, 28);
+    check('a otra semana (semana entera): en su sitio', (await posDe('VIERNES','A')) === '[20,30]', await posDe('VIERNES','A'));
+    check('sin errores JS', !p.errores.length, p.errores);
+    await p.cerrar();
+  },
 };
 
 (async () => {

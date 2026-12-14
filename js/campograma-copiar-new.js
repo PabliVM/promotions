@@ -356,8 +356,12 @@ function copyUnEquipo(datosOrigenSemana, posOrigenSemana, promInfoOrigenSemana, 
   // actual, si se copió con "📅 Otra semana"), y la del DESTINO sobre la semana a la
   // que se está copiando de verdad (puede ser distinta a la activa también).
   if(modo === 'todo' || modo === 'campo'){
-    const fechaOrigen = fechaCompletaDeDia(fromDia, _copyOrigenSemanaLunes);
-    const fechaDestino = fechaCompletaDeDia(toDia, _copyDestinoSemanaLunesActual);
+    // fechaCompletaDeDia espera 'AAAA-MM-DD'; aquí llegan Date (antes salía 'NaN-NaN-NaN',
+    // no se encontraba la posición y los jugadores quedaban en línea por defecto)
+    const _kSem = f => !f ? null : (f instanceof Date
+      ? f.getFullYear()+'-'+String(f.getMonth()+1).padStart(2,'0')+'-'+String(f.getDate()).padStart(2,'0') : String(f));
+    const fechaOrigen = fechaCompletaDeDia(fromDia, _kSem(_copyOrigenSemanaLunes));
+    const fechaDestino = fechaCompletaDeDia(toDia, _kSem(_copyDestinoSemanaLunesActual));
     (origenData.campo||[]).forEach(n=>{
       const kOrigenNuevo = (fechaOrigen||fromDia)+'|'+eq+'|'+n;
       const kOrigenViejo = fromDia+'|'+eq+'|'+n; // compatibilidad con datos ya guardados
